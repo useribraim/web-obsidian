@@ -1,4 +1,5 @@
 import { parseVehicles } from './bus-feed.js';
+import { json } from './http.js';
 
 const FEED = 'https://api.nationaltransport.ie/gtfsr/v2/Vehicles';
 // The NTA allows one request every 60 seconds for each token, so every viewer
@@ -8,7 +9,6 @@ const STALE_SECONDS = 600;
 const CACHE_KEY = 'https://cache.invalid/buses';
 // Greater Dublin, so the response stays small.
 const AREA = { south: 52.9, north: 53.7, west: -6.7, east: -5.9 };
-const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 
 async function loadBuses(env) {
   const response = await fetch(FEED, { headers: { 'x-api-key': env.NTA_API_KEY } });
@@ -33,7 +33,6 @@ export async function busResponse(request, env, url) {
     return json(fresh);
   } catch (error) {
     console.error(error);
-    if (stored) return json({ ...stored, stale: true });
-    return json({ error: 'Could not load live bus data. Please try again.' }, 502);
+    return stored ? json({ ...stored, stale: true }) : json({ error: 'Could not load live bus data. Please try again.' }, 502);
   }
 }

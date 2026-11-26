@@ -1,20 +1,127 @@
-const content = document.querySelector('#content');
-const preview = document.querySelector('#preview');
-const editor = document.querySelector('#editor');
+const $ = (selector, root = document) => root.querySelector(selector);
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === false || value === null) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key === 'dataset') Object.assign(node.dataset, value);
+    else if (key === 'style' && typeof value === 'object') Object.assign(node.style, value);
+    else if (key.includes('-') || key === 'role') node.setAttribute(key, String(value));
+    else node[key] = value;
+  }
+  for (const child of children) if (child !== null && child !== undefined && child !== false) node.append(child);
+  return node;
+}
+const store = {
+  get: (key, fallback = null) => { try { const v = localStorage.getItem(key); return v === null ? fallback : v; } catch { return fallback; } },
+  set: (key, value) => { try { localStorage.setItem(key, String(value)); } catch {} },
+};
+async function jsonApi(base, path = '', options = {}) {
+  const init = { ...options };
+  if (init.body && typeof init.body === 'object' && !(init.body instanceof Blob)) {
+    init.headers = { 'Content-Type': 'application/json', ...init.headers };
+    init.body = JSON.stringify(init.body);
+  }
+  const response = await fetch(base + path, init);
+  let result = {};
+  try { result = await response.json(); } catch {}
+  if (!response.ok) {
+    const error = new Error(result.error || 'Something went wrong. Please try again.');
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+function inlineRename(target, currentValue, { className, label, stopEscape = false, onFinish }) {
+  const input = el('input', { class: className, value: currentValue, maxLength: 200, 'aria-label': label });
+  target.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = keep => {
+    if (done) return;
+    done = true;
+    onFinish(keep, input.value.trim(), input);
+  };
+  input.onblur = () => finish(true);
+  input.onkeydown = event => {
+    if (event.key === 'Enter') { event.preventDefault(); finish(true); }
+    else if (event.key === 'Escape') { event.preventDefault(); if (stopEscape) event.stopPropagation(); finish(false); }
+  };
+}
+function setStatus(node, text, error = false) {
+  node.textContent = text;
+  node.classList.toggle('error', error);
+}
+function formatBytes(bytes, decimals = 1) {
+  return bytes >= 1e6 ? (bytes / 1e6).toFixed(decimals) + ' MB' : Math.max(1, Math.round(bytes / 1e3)) + ' KB';
+}
+// Delete asks twice: the first click arms the button, the second one deletes.
+function armDelete(button, onDelete) {
+  if (button.dataset.armed) { onDelete(); return; }
+  button.dataset.armed = '1';
+  button.textContent = 'Delete forever?';
+  button.classList.add('armed');
+  const disarm = () => {
+    clearTimeout(timer);
+    delete button.dataset.armed;
+    button.textContent = 'Delete';
+    button.classList.remove('armed');
+  };
+  const timer = setTimeout(disarm, 4000);
+  button.onblur = disarm;
+}
+function uploadFile(url, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', url);
+    request.setRequestHeader('Content-Type', 'application/octet-stream');
+    request.upload.onprogress = event => { if (event.lengthComputable) onProgress?.(Math.round(event.loaded / event.total * 100)); };
+    request.onload = () => {
+      let result = {};
+      try { result = JSON.parse(request.responseText); } catch {}
+      if (request.status >= 200 && request.status < 300) resolve(result);
+      else reject(new Error(result.error || 'The upload failed. Please try again.'));
+    };
+    request.onerror = () => reject(new Error('The upload failed. Check your connection.'));
+    request.send(file);
+  });
+}
+function bindFileDrop(target, activeClass, onFiles, canDrop = () => true) {
+  target.addEventListener('dragover', event => {
+    if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    event.preventDefault();
+    const ok = canDrop();
+    event.dataTransfer.dropEffect = ok ? 'copy' : 'none';
+    if (ok) target.classList.add(activeClass);
+  });
+  target.addEventListener('dragleave', event => { if (!target.contains(event.relatedTarget)) target.classList.remove(activeClass); });
+  target.addEventListener('drop', event => {
+    target.classList.remove(activeClass);
+    const files = [...(event.dataTransfer?.files || [])];
+    if (!files.length) return;
+    event.preventDefault();
+    onFiles(files);
+  });
+}
+
+const content = $('#content');
+const preview = $('#preview');
+const editor = $('#editor');
 // Live view edits the rendered note, as Obsidian does: the line with the caret
 // shows its Markdown, and every other line shows the result. The textarea stays
-// the source of the note. Each edit here is copied into it, and every change to
-// it is copied back here, so saving, folding and the toolbar work unchanged.
-const live = LiveView.create(document.querySelector('#live'));
+// the source of the note so saving, folding and shortcuts work unchanged.
+const live = LiveView.create($('#live'));
 live.addEventListener('input', () => {
   content.value = live.value;
   content.setSelectionRange(live.selectionStart, live.selectionEnd);
   content.dispatchEvent(new Event('input', { bubbles: true }));
 });
-// The toolbar and the shortcuts read the selection from the textarea.
 document.addEventListener('selectionchange', event => {
-  if (event.target !== document || document.activeElement !== live) return;
-  content.setSelectionRange(live.selectionStart, live.selectionEnd);
+  if (event.target === document && document.activeElement === live) {
+    content.setSelectionRange(live.selectionStart, live.selectionEnd);
+  }
 });
 function syncLive() {
   if (editor.dataset.view !== 'live' || live.value === content.value) return;
@@ -24,52 +131,42 @@ function syncLive() {
     window.getSelection().focusNode?.parentElement?.scrollIntoView({ block: 'nearest' });
   }
 }
-const pinnedNote = document.querySelector('#pinned-note');
-const pinnedText = document.querySelector('#pinned-text');
-const list = document.querySelector('#notes');
-const status = document.querySelector('#status');
-const newButton = document.querySelector('#new');
-const trashButton = document.querySelector('#trash');
-const trashLabel = document.querySelector('#trash .bin-label');
-const bin = document.querySelector('#trash .bin');
-const deleteButton = document.querySelector('#delete');
-const restoreButton = document.querySelector('#restore');
-const purgeButton = document.querySelector('#purge');
+
+const pinnedNote = $('#pinned-note');
+const pinnedText = $('#pinned-text');
+const list = $('#notes');
+const status = $('#status');
+const newButton = $('#new');
+const trashButton = $('#trash');
+const trashLabel = $('#trash .bin-label');
+const bin = $('#trash .bin');
+const deleteButton = $('#delete');
+const restoreButton = $('#restore');
+const purgeButton = $('#purge');
 const viewButtons = [...document.querySelectorAll('.view-option')];
-const spellcheck = document.querySelector('#spellcheck');
-const themePicker = document.querySelector('#theme');
+const spellcheck = $('#spellcheck');
+const themePicker = $('#theme');
+const unravelButton = $('#unravel');
+const size = $('#size');
+const imageFile = $('#image-file');
+const imageButton = $('#add-image');
+const main = $('main');
+
 const THEME_KEY = 'noteTheme';
+const THEME_COLORS = { light: '#f0eee6', dark: '#191919', forest: '#141e18', nord: '#272c36' };
 function applyTheme(theme) {
-  const colors = { light: '#f0eee6', dark: '#191919', forest: '#141e18', nord: '#272c36' };
-  const selected = Object.hasOwn(colors, theme) ? theme : 'dark';
+  const selected = Object.hasOwn(THEME_COLORS, theme) ? theme : 'dark';
   document.documentElement.dataset.theme = selected;
-  document.querySelector('meta[name="theme-color"]').content = colors[selected];
+  $('meta[name="theme-color"]').content = THEME_COLORS[selected];
   themePicker.value = selected;
 }
 applyTheme(document.documentElement.dataset.theme);
-themePicker.addEventListener('change', () => {
-  const theme = themePicker.value;
-  applyTheme(theme);
-  try { localStorage.setItem(THEME_KEY, theme); } catch {}
-});
-window.addEventListener('storage', event => {
-  if (event.key === THEME_KEY || event.key === null) applyTheme(event.newValue);
-});
-const unravelButton = document.querySelector('#unravel');
-// Notes open compact: the last day, and the rest behind a dropdown. The
-// quiet button beside the view buttons unravels the whole note. It is not
-// remembered, so every visit starts compact.
+themePicker.addEventListener('change', () => { applyTheme(themePicker.value); store.set(THEME_KEY, themePicker.value); });
+window.addEventListener('storage', event => { if (event.key === THEME_KEY || event.key === null) applyTheme(event.newValue); });
+
+// Notes open compact: the last day, and the rest behind a dropdown. Unravel is
+// not remembered, so every visit starts compact.
 let unraveled = false;
-const size = document.querySelector('#size');
-const logout = document.querySelector('#logout');
-const imageFile = document.querySelector('#image-file');
-const imageButton = document.createElement('button');
-imageButton.id = 'add-image';
-imageButton.className = 'tool';
-imageButton.textContent = 'Image';
-imageButton.title = 'Upload an image, paste a screenshot, or drop an image into your note';
-document.querySelector('#format-group').append(imageButton);
-let insertingImage = false;
 const AUTOSAVE_DELAY = 2500;
 let current = null;
 let notes = [];
@@ -85,61 +182,42 @@ let lastClick = { id: null, time: 0 };
 const phoneLayout = window.matchMedia('(max-width: 600px)');
 let view = phoneLayout.matches ? 'edit' : 'split';
 
-logout.onclick = async () => {
-  await fetch('/api/auth/logout', { method: 'POST' });
-  location.reload();
-};
+$('#logout').onclick = async () => { await fetch('/api/auth/logout', { method: 'POST' }); location.reload(); };
 
-function message(text, error = false) {
-  status.textContent = text;
-  status.classList.toggle('error', error);
-}
-async function api(path, options) {
-  const response = await fetch('/api/notes' + path, options);
-  let result = {};
-  try { result = await response.json(); } catch {}
-  if (!response.ok) {
-    const error = new Error(result.error || 'Something went wrong. Please try again.');
-    error.status = response.status;
-    throw error;
-  }
-  return result;
-}
+const message = (text, error = false) => setStatus(status, text, error);
+const api = (path, options) => jsonApi('/api/notes', path, options);
+
 function escapeHtml(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 function safeUrl(href) {
   return /^(https?:\/\/|mailto:|\/|#)/i.test(href) ? href : '#';
 }
-function renderImage(alt, src) {
-  const url = escapeHtml(safeUrl(src));
-  const label = escapeHtml(alt);
-  return '<button type="button" class="note-image" aria-label="Enlarge image' + (alt ? ': ' + label : '') + '"><img src="' + url + '" alt="' + label + '" loading="lazy"></button>';
+function renderImage(alt, src, escaped = false) {
+  const url = escaped ? safeUrl(src) : escapeHtml(safeUrl(src));
+  const label = escaped ? alt : escapeHtml(alt);
+  const aria = escaped ? 'Enlarge image' : 'Enlarge image' + (alt ? ': ' + label : '');
+  return `<button type="button" class="note-image" aria-label="${aria}"><img src="${url}" alt="${label}" loading="lazy"></button>`;
 }
 // Inline spans: code, images, links, emphasis and strikethrough. Input is a
-// single line of raw Markdown; HTML is escaped before anything else so note
-// content can never inject markup.
+// single line of raw Markdown; HTML is escaped first so note content can never inject markup.
 function renderInline(text) {
   const codes = [];
-  let out = escapeHtml(text).replace(/`([^`]+)`/g, (match, code) => {
-    codes.push('<code>' + code + '</code>');
-    return '\u0000' + (codes.length - 1) + '\u0000';
-  });
-  out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, alt, src) => {
-    // Already escaped above; keep image markup out of the emphasis parser.
-    codes.push('<button type="button" class="note-image" aria-label="Enlarge image"><img src="' + safeUrl(src) + '" alt="' + alt + '" loading="lazy"></button>');
-    return '\u0000' + (codes.length - 1) + '\u0000';
-  });
-  out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, href) =>
-    '<a href="' + safeUrl(href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
-  out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
-  out = out.replace(/___([^_]+)___/g, '<strong><em>$1</em></strong>');
-  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  out = out.replace(/_([^_]+)_/g, '<em>$1</em>');
-  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-  return out.replace(/\u0000(\d+)\u0000/g, (match, index) => codes[Number(index)]);
+  const stash = html => (codes.push(html), '\u0000' + (codes.length - 1) + '\u0000');
+  let out = escapeHtml(text)
+    .replace(/`([^`]+)`/g, (_, code) => stash('<code>' + code + '</code>'))
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => stash(renderImage(alt, src, true)))
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => '<a href="' + safeUrl(href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
+  for (const [pattern, open, close] of [
+    [/\*\*\*([^*]+)\*\*\*/g, '<strong><em>', '</em></strong>'],
+    [/___([^_]+)___/g, '<strong><em>', '</em></strong>'],
+    [/\*\*([^*]+)\*\*/g, '<strong>', '</strong>'],
+    [/__([^_]+)__/g, '<strong>', '</strong>'],
+    [/\*([^*]+)\*/g, '<em>', '</em>'],
+    [/_([^_]+)_/g, '<em>', '</em>'],
+    [/~~([^~]+)~~/g, '<del>', '</del>'],
+  ]) out = out.replace(pattern, open + '$1' + close);
+  return out.replace(/\u0000(\d+)\u0000/g, (_, index) => codes[Number(index)]);
 }
 // A list item that starts with [ ] or [x] is a task. Tasks are numbered in
 // document order so a click in the preview can find its source line.
@@ -149,11 +227,9 @@ function renderItem(item, nested = false) {
   const task = /^\[([ xX])\](?:\s+(.*)|)$/.exec(item);
   if (!task) return '<li>' + renderInline(item);
   const done = task[1] !== ' ';
-  const index = taskCount;
-  taskCount += 1;
+  const index = taskCount++;
   const text = task[2] || '';
-  // The > shorthand also works when a paragraph separates a subtask from its
-  // parent. Indented Markdown tasks use the same secondary appearance.
+  // The > shorthand also works when a paragraph separates a subtask from its parent.
   const secondaryMarker = /^>(?:\s+(.*)|$)/.exec(text);
   const secondary = nested || Boolean(secondaryMarker);
   const label = secondaryMarker ? secondaryMarker[1] || '' : text;
@@ -163,47 +239,41 @@ function renderItem(item, nested = false) {
     (done ? ' checked' : '') + (content.disabled ? ' disabled' : '') + '>' +
     '<span class="task-text">' + renderInline(label) + '</span></label>';
 }
-// A run of list lines. Deeper indentation (a tab, or two spaces) opens a
-// nested list inside the item above it.
+// A run of list lines. Deeper indentation (a tab, or two spaces) opens a nested list.
 function renderList(lines) {
   let html = '';
   const open = [];
   for (const line of lines) {
-    const parts = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
-    const depth = parts[1].replace(/\t/g, '  ').length;
-    const tag = /^\d/.test(parts[2]) ? 'ol' : 'ul';
-    while (open.length && depth < open[open.length - 1].depth) html += '</li></' + open.pop().tag + '>';
-    if (open.length && depth === open[open.length - 1].depth && tag !== open[open.length - 1].tag) html += '</li></' + open.pop().tag + '>';
-    if (!open.length || depth > open[open.length - 1].depth) {
-      html += '<' + tag + '>';
-      open.push({ depth, tag });
-    } else html += '</li>';
-    html += renderItem(parts[3], depth > 0);
+    const [, indent, marker, body] = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    const depth = indent.replace(/\t/g, '  ').length;
+    const tag = /^\d/.test(marker) ? 'ol' : 'ul';
+    while (open.length && depth < open.at(-1).depth) html += '</li></' + open.pop().tag + '>';
+    if (open.length && depth === open.at(-1).depth && tag !== open.at(-1).tag) html += '</li></' + open.pop().tag + '>';
+    if (!open.length || depth > open.at(-1).depth) { html += '<' + tag + '>'; open.push({ depth, tag }); }
+    else html += '</li>';
+    html += renderItem(body, depth > 0);
   }
   while (open.length) html += '</li></' + open.pop().tag + '>';
   return html;
 }
-// Split only unescaped pipes; optional outer pipes are not cells. Keep escaped
-// pipes intact until after splitting so they can be displayed inside a cell.
+// Split only unescaped pipes; optional outer pipes are not cells.
 function tableCells(line) {
   const cells = [''];
   const text = line.trim();
   for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === '\\' && i + 1 < text.length) {
-      cells[cells.length - 1] += text[i] + text[++i];
-    } else if (text[i] === '|') cells.push('');
+    if (text[i] === '\\' && i + 1 < text.length) cells[cells.length - 1] += text[i] + text[++i];
+    else if (text[i] === '|') cells.push('');
     else cells[cells.length - 1] += text[i];
   }
   if (cells.length < 2) return null;
   if (cells[0] === '') cells.shift();
-  if (cells[cells.length - 1] === '') cells.pop();
+  if (cells.at(-1) === '') cells.pop();
   return cells.map(cell => cell.trim());
 }
 function tableHeader(lines, index) {
   const header = tableCells(lines[index] || '');
   const divider = tableCells(lines[index + 1] || '');
-  if (!header || !divider || header.length !== divider.length ||
-      !divider.every(cell => /^:?-{3,}:?$/.test(cell))) return null;
+  if (!header || !divider || header.length !== divider.length || !divider.every(cell => /^:?-{3,}:?$/.test(cell))) return null;
   return { header, align: divider.map(cell => cell.startsWith(':') && cell.endsWith(':') ? 'center' : cell.endsWith(':') ? 'right' : 'left') };
 }
 function renderTableRow(cells, align, tag) {
@@ -211,16 +281,14 @@ function renderTableRow(cells, align, tag) {
     (tag === 'th' ? ' scope="col"' : '') + ' class="table-' + alignment + '">' +
     renderInline((cells[index] || '').replace(/\\\|/g, '|')) + '</' + tag + '>').join('') + '</tr>';
 }
-// Block-level Markdown. A line-based scan keeps headings, lists, quotes and
-// fenced code from interfering with one another.
+// Block-level Markdown. A line-based scan keeps headings, lists, quotes and fenced code separate.
 function renderMarkdown(source) {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const isHeading = line => /^#{1,6}\s+/.test(line);
   const isList = line => /^\s*([-*+]|\d+[.)])\s+/.test(line);
   const imageLine = line => /^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/.exec(line);
   let html = '';
-  let i = 0;
-  while (i < lines.length) {
+  for (let i = 0; i < lines.length;) {
     const line = lines[i];
     const image = imageLine(line);
     if (image) {
@@ -230,8 +298,7 @@ function renderMarkdown(source) {
     }
     if (/^```\w*\s*$/.test(line.trim())) {
       const code = [];
-      i += 1;
-      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) { code.push(lines[i]); i += 1; }
+      for (i += 1; i < lines.length && !/^```\s*$/.test(lines[i].trim()); i += 1) code.push(lines[i]);
       i += 1;
       html += '<pre><code>' + escapeHtml(code.join('\n')) + '</code></pre>';
       continue;
@@ -239,20 +306,20 @@ function renderMarkdown(source) {
     const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
     if (heading) {
       const level = heading[1].length;
-      html += '<h' + level + '>' + renderInline(heading[2]) + '</h' + level + '>';
+      html += `<h${level}>${renderInline(heading[2])}</h${level}>`;
       i += 1;
       continue;
     }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { html += '<hr>'; i += 1; continue; }
     if (/^\s*>/.test(line)) {
       const quote = [];
-      while (i < lines.length && /^\s*>/.test(lines[i])) { quote.push(lines[i].replace(/^\s*>\s?/, '')); i += 1; }
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i += 1) quote.push(lines[i].replace(/^\s*>\s?/, ''));
       html += '<blockquote>' + renderMarkdown(quote.join('\n')) + '</blockquote>';
       continue;
     }
     if (isList(line)) {
       const items = [];
-      while (i < lines.length && isList(lines[i])) { items.push(lines[i]); i += 1; }
+      for (; i < lines.length && isList(lines[i]); i += 1) items.push(lines[i]);
       html += renderList(items);
       continue;
     }
@@ -260,23 +327,20 @@ function renderMarkdown(source) {
     if (table) {
       html += '<div class="table-scroll" role="region" aria-label="Table" tabindex="0"><table><thead>' +
         renderTableRow(table.header, table.align, 'th') + '</thead><tbody>';
-      i += 2;
-      while (i < lines.length && lines[i].trim() !== '' && !isHeading(lines[i]) && !isList(lines[i]) &&
-             !/^\s*>/.test(lines[i]) && !/^```/.test(lines[i].trim())) {
+      for (i += 2; i < lines.length && lines[i].trim() !== '' && !isHeading(lines[i]) && !isList(lines[i]) &&
+           !/^\s*>/.test(lines[i]) && !/^```/.test(lines[i].trim()); i += 1) {
         const cells = tableCells(lines[i]);
         if (!cells) break;
         html += renderTableRow(cells, table.align, 'td');
-        i += 1;
       }
       html += '</tbody></table></div>';
       continue;
     }
     if (line.trim() === '') { i += 1; continue; }
     const paragraph = [];
-    while (i < lines.length && lines[i].trim() !== '' && !isHeading(lines[i]) && !isList(lines[i]) && !imageLine(lines[i]) &&
-           !/^\s*>/.test(lines[i]) && !/^```\w*\s*$/.test(lines[i].trim()) && !tableHeader(lines, i)) {
+    for (; i < lines.length && lines[i].trim() !== '' && !isHeading(lines[i]) && !isList(lines[i]) && !imageLine(lines[i]) &&
+         !/^\s*>/.test(lines[i]) && !/^```\w*\s*$/.test(lines[i].trim()) && !tableHeader(lines, i); i += 1) {
       paragraph.push(renderInline(lines[i]));
-      i += 1;
     }
     html += '<p>' + paragraph.join('<br>') + '</p>';
   }
@@ -322,29 +386,25 @@ function renderPreview() {
   if (editor.dataset.view === 'edit' || editor.dataset.view === 'live') return;
   taskCount = 0;
   preview.innerHTML = renderMarkdown(noteText());
-  markMissedTasks();
-  if (!unraveled) foldEarlierWeeks();
-}
-// A task that is still open after its day has ended is marked as missed. Only
-// tasks under a dated day heading count, and today's tasks are never missed.
-function markMissedTasks() {
   const nodes = [...preview.children];
   const headings = nodes.filter(node => /^H[1-6]$/.test(node.tagName));
   const dates = NoteWeeks.assignDates(headings.map(node => node.textContent));
   const dateOf = new Map(headings.map((node, index) => [node, dates[index]]));
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  markMissedTasks(nodes, dateOf);
+  if (!unraveled) foldEarlierWeeks(nodes, dates, dateOf);
+}
+// Open tasks under a past day heading are marked as missed; today's are never missed.
+function startOfDay(date) { return new Date(date.getFullYear(), date.getMonth(), date.getDate()); }
+function markMissedTasks(nodes, dateOf) {
+  const today = startOfDay(new Date()).getTime();
   let past = false;
   for (const node of nodes) {
     if (dateOf.has(node)) { const date = dateOf.get(node); past = Boolean(date) && date.getTime() < today; continue; }
-    if (!past) continue;
-    for (const task of node.querySelectorAll('li.task:not(.done)')) task.classList.add('missed');
+    if (past) for (const task of node.querySelectorAll('li.task:not(.done)')) task.classList.add('missed');
   }
 }
-// Compact mode shows the last day of a note, and puts every earlier day in a
-// dropdown, grouped by week and month. A day heading ("### 9/28") carries the date; weeks.js
-// reads it. The open day is the last dated heading, so a note looks the same
-// on any day. Earlier tasks that are still open are listed above the preview.
+
+// Compact mode shows the last day of a note, and puts every earlier day in a dropdown.
 const WEEK_KEY = 'noteWeekPick';
 let weekPick = '';
 let weekPickNote;
@@ -356,22 +416,16 @@ function rememberWeekPick(value) {
   weekPick = value;
   try { sessionStorage.setItem(WEEK_KEY, JSON.stringify({ id: weekPickNote, pick: value })); } catch {}
 }
-// The week you chose belongs to the note you chose it in. It survives a reload of
-// the page, and it does not follow you to another note.
 function restoreWeekPick(id) {
   if (weekPickNote === id) return;
   weekPickNote = id;
   weekPick = '';
   try {
     const saved = JSON.parse(sessionStorage.getItem(WEEK_KEY) || 'null');
-    if (saved && saved.id === id) weekPick = saved.pick || '';
+    if (saved?.id === id) weekPick = saved.pick || '';
   } catch {}
 }
-function foldEarlierWeeks() {
-  const nodes = [...preview.children];
-  const headings = nodes.filter(node => /^H[1-6]$/.test(node.tagName));
-  const dates = NoteWeeks.assignDates(headings.map(node => node.textContent));
-  const dateOf = new Map(headings.map((node, index) => [node, dates[index]]));
+function foldEarlierWeeks(nodes, dates, dateOf) {
   const last = NoteWeeks.lastDay(dates);
   if (!last) return;
   const cutoff = NoteWeeks.shownFromDay(last);
@@ -388,8 +442,6 @@ function foldEarlierWeeks() {
         if (!byWeek.has(week)) byWeek.set(week, { week, nodes: [], days: 0, last: 0 });
         group = byWeek.get(week);
         group.last = Math.max(group.last, date.getTime());
-        // Lines above the first day heading belong to the first earlier week. The
-        // source hides them with it, so the preview must too.
         if (!seenDay) { group.nodes.push(...intro); intro.forEach(item => item.remove()); }
       }
       seenDay = true;
@@ -399,65 +451,48 @@ function foldEarlierWeeks() {
   }
   if (!byWeek.size) return;
   const groups = [...byWeek.values()].sort((a, b) => b.week - a.week);
-  for (const earlier of groups) earlier.open = earlier.nodes.flatMap(node => [...node.querySelectorAll('li.task:not(.done)')]).map(openTaskCopy).filter(Boolean);
-  const top = document.createElement('div');
-  top.className = 'earlier';
-  top.append(openTaskList(groups), weekPicker(groups));
+  for (const earlier of groups) {
+    earlier.open = earlier.nodes.flatMap(node => [...node.querySelectorAll('li.task:not(.done)')]).map(task => {
+      const copy = task.cloneNode(true);
+      copy.querySelectorAll('ul, ol').forEach(sub => sub.remove());
+      return copy.textContent.trim() ? copy : null;
+    }).filter(Boolean);
+  }
+  const top = el('div', { class: 'earlier' }, openTaskList(groups), weekPicker(groups));
   preview.prepend(top);
   const panel = weekPanel(groups);
   if (panel) top.after(panel);
-}
-// Tasks left open in earlier weeks stay in view. Ticking one here ticks it in the note.
-function openTaskCopy(task) {
-  const copy = task.cloneNode(true);
-  copy.querySelectorAll('ul, ol').forEach(list => list.remove());
-  return copy.textContent.trim() ? copy : null;
 }
 function openTaskList(groups) {
   const items = [];
   for (const group of groups) {
     for (const copy of group.open) {
-      const from = document.createElement('small');
-      from.className = 'carry-from';
-      from.textContent = 'week of ' + shortDay(group.week);
-      copy.append(from);
+      copy.append(el('small', { class: 'carry-from', text: 'week of ' + shortDay(group.week) }));
       items.push(copy);
     }
   }
-  const fragment = document.createDocumentFragment();
-  if (!items.length) return fragment;
-  const details = document.createElement('details');
-  details.className = 'carry';
-  details.open = carryOpen;
-  const summary = document.createElement('summary');
-  summary.textContent = 'Still open · ' + items.length;
-  const list = document.createElement('ul');
-  list.append(...items);
-  details.append(summary, list);
-  fragment.append(details);
-  return fragment;
-}
-function weekLabel(group) {
-  return 'Week of ' + shortDay(group.week) + ' · ' + plural(group.days, 'day') +
-    (group.open.length ? ' · ' + plural(group.open.length, 'open task') : '');
+  if (!items.length) return document.createDocumentFragment();
+  return el('details', { class: 'carry', open: carryOpen },
+    el('summary', { text: 'Still open · ' + items.length }),
+    el('ul', {}, ...items));
 }
 function weekPicker(groups) {
-  const select = document.createElement('select');
-  select.className = 'week-select';
-  select.setAttribute('aria-label', 'Earlier weeks');
-  select.append(new Option('Earlier weeks · ' + groups.length, ''));
+  const select = el('select', { class: 'week-select', 'aria-label': 'Earlier weeks' },
+    new Option('Earlier weeks · ' + groups.length, ''));
   const months = new Map();
   for (const group of groups) {
-    // A week that spans two months sits in the month of its latest day.
     const key = NoteWeeks.monthKey(group.last);
     if (!months.has(key)) months.set(key, []);
     months.get(key).push(group);
   }
   for (const [key, list] of months) {
-    const optgroup = document.createElement('optgroup');
-    optgroup.label = monthName(list[0].last);
-    optgroup.append(new Option('All of ' + monthName(list[0].last) + ' · ' + plural(list.length, 'week'), 'm:' + key));
-    for (const group of list) optgroup.append(new Option(weekLabel(group), 'w:' + group.week));
+    const label = monthName(list[0].last);
+    const optgroup = el('optgroup', { label },
+      new Option(`All of ${label} · ${plural(list.length, 'week')}`, 'm:' + key),
+      ...list.map(group => new Option(
+        `Week of ${shortDay(group.week)} · ${plural(group.days, 'day')}${group.open.length ? ' · ' + plural(group.open.length, 'open task') : ''}`,
+        'w:' + group.week
+      )));
     select.append(optgroup);
   }
   if (![...select.options].some(option => option.value === weekPick)) weekPick = '';
@@ -471,25 +506,12 @@ function weekPanel(groups) {
     .filter(group => wholeMonth ? NoteWeeks.monthKey(group.last) === weekPick.slice(2) : group.week === Number(weekPick.slice(2)))
     .sort((a, b) => a.week - b.week);
   if (!chosen.length) return null;
-  const panel = document.createElement('section');
-  panel.className = 'week-panel';
-  const head = document.createElement('div');
-  head.className = 'week-panel-head';
-  const title = document.createElement('b');
-  title.textContent = wholeMonth ? monthName(chosen[0].last) : 'Week of ' + shortDay(chosen[0].week);
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.className = 'week-close';
-  close.textContent = 'Close';
-  head.append(title, close);
-  panel.append(head);
+  const panel = el('section', { class: 'week-panel' },
+    el('div', { class: 'week-panel-head' },
+      el('b', { text: wholeMonth ? monthName(chosen[0].last) : 'Week of ' + shortDay(chosen[0].week) }),
+      el('button', { type: 'button', class: 'week-close', text: 'Close' })));
   for (const group of chosen) {
-    if (wholeMonth) {
-      const sub = document.createElement('div');
-      sub.className = 'week-sub';
-      sub.textContent = 'Week of ' + shortDay(group.week);
-      panel.append(sub);
-    }
+    if (wholeMonth) panel.append(el('div', { class: 'week-sub', text: 'Week of ' + shortDay(group.week) }));
     panel.append(...group.nodes);
   }
   return panel;
@@ -509,28 +531,24 @@ preview.addEventListener('click', event => {
 preview.addEventListener('toggle', event => {
   if (event.target.classList?.contains('carry')) carryOpen = event.target.open;
 }, true);
-// A textarea cannot fold, so compact mode keeps the earlier weeks out of it.
-// They wait in foldedSource, and noteText() joins them back for the preview
-// and for every save, so the stored note never loses them. A bar above the
-// editor says how many lines are hidden, and a button shows them.
+
+// A textarea cannot fold, so compact mode keeps earlier weeks in foldedSource.
+// noteText() joins them back for the preview and for every save.
 let foldedSource = '';
-const foldNote = document.querySelector('#fold-note');
-const foldText = document.querySelector('#fold-text');
-const foldToggle = document.querySelector('#fold-toggle');
+const foldNote = $('#fold-note');
+const foldText = $('#fold-text');
+const foldToggle = $('#fold-toggle');
 function noteText() { return foldedSource + content.value; }
-// Offset of the first heading of the oldest day that stays open, or -1 if there is no earlier text.
+
 function openFromOffset(text) {
   const headings = sourceHeadings(text);
   const dates = NoteWeeks.assignDates(headings.map(heading => heading.text));
   const last = NoteWeeks.lastDay(dates);
   if (!last) return -1;
   const cutoff = NoteWeeks.shownFromDay(last);
-  // With no earlier week there is nothing to fold, so nothing is hidden.
   if (!dates.some(date => date && date.getTime() < cutoff)) return -1;
-  for (let index = 0; index < dates.length; index += 1) {
-    if (dates[index] && dates[index].getTime() >= cutoff) return headings[index].offset;
-  }
-  return -1;
+  const idx = dates.findIndex(date => date && date.getTime() >= cutoff);
+  return idx === -1 ? -1 : headings[idx].offset;
 }
 function sourceHeadings(text) {
   const headings = [];
@@ -548,29 +566,21 @@ function sourceHeadings(text) {
   }
   return headings;
 }
-// Choose the newest date, not simply the last heading: some notes run newest first.
 function latestDayIndex(texts) {
   const dates = NoteWeeks.assignDates(texts);
   let latest = -1;
-  dates.forEach((date, index) => {
-    if (date && (latest === -1 || date >= dates[latest])) latest = index;
-  });
+  dates.forEach((date, index) => { if (date && (latest === -1 || date >= dates[latest])) latest = index; });
   return latest;
 }
-// Measure wrapped source lines using the textarea's actual font and usable width.
-// No focus is needed, so opening a note on a phone does not summon its keyboard.
+// Measure wrapped source lines without focusing the textarea (avoids opening mobile keyboard).
 function sourceOffsetTop(offset) {
   const style = getComputedStyle(content);
-  const mirror = document.createElement('div');
-  for (const property of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'wordBreak', 'overflowWrap']) {
-    mirror.style[property] = style[property];
+  const mirrorStyle = { position: 'absolute', visibility: 'hidden', pointerEvents: 'none', boxSizing: 'border-box', width: content.clientWidth + 'px', whiteSpace: 'pre-wrap' };
+  for (const prop of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'wordBreak', 'overflowWrap']) {
+    mirrorStyle[prop] = style[prop];
   }
-  Object.assign(mirror.style, { position: 'absolute', visibility: 'hidden', pointerEvents: 'none', boxSizing: 'border-box', width: content.clientWidth + 'px', whiteSpace: 'pre-wrap' });
-  mirror.textContent = content.value.slice(0, offset);
-  const marker = document.createElement('span');
-  Object.assign(marker.style, { display: 'inline-block', height: style.lineHeight, verticalAlign: 'top' });
-  marker.textContent = '\u200b';
-  mirror.append(marker);
+  const marker = el('span', { style: { display: 'inline-block', height: style.lineHeight, verticalAlign: 'top' }, text: '\u200b' });
+  const mirror = el('div', { style: mirrorStyle }, content.value.slice(0, offset), marker);
   document.body.append(mirror);
   const top = marker.getBoundingClientRect().top - mirror.getBoundingClientRect().top;
   mirror.remove();
@@ -581,8 +591,6 @@ function scrollToLatestDay() {
   const latest = latestDayIndex(headings.map(heading => heading.text));
   const offset = latest === -1 ? 0 : Math.max(0, headings[latest].offset - foldedSource.length);
   content.setSelectionRange(offset, offset);
-  // Each pane has different wrapping and markup. Position them independently,
-  // without the proportional split-view scroll follower undoing either jump.
   for (const pane of [content, preview]) movedByCode.add(pane);
   if (content.clientWidth) content.scrollTop = latest === -1 ? 0 : sourceOffsetTop(offset);
   if (preview.clientWidth) {
@@ -590,29 +598,22 @@ function scrollToLatestDay() {
     const index = latestDayIndex(shown.map(node => node.textContent));
     preview.scrollTop = index === -1 ? 0 : preview.scrollTop + shown[index].getBoundingClientRect().top - preview.getBoundingClientRect().top;
   }
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    movedByCode.delete(content);
-    movedByCode.delete(preview);
-  }));
+  requestAnimationFrame(() => requestAnimationFrame(() => { movedByCode.delete(content); movedByCode.delete(preview); }));
 }
 function updateFoldNote() {
   const hidden = foldedSource ? foldedSource.split('\n').length - 1 : 0;
-  const canHide = hidden > 0 || (unraveled && openFromOffset(noteText()) > 0);
-  foldNote.hidden = !canHide;
+  foldNote.hidden = !(hidden > 0 || (unraveled && openFromOffset(noteText()) > 0));
   if (foldNote.hidden) return;
   foldText.textContent = hidden ? plural(hidden, 'earlier line') + ' hidden' : 'Whole note shown';
   foldNote.title = hidden ? 'They stay in the note, and in the dropdown above the preview.' : '';
   foldToggle.textContent = hidden ? 'Show all' : 'Hide earlier lines';
 }
 function setNoteText(text) {
-  // A textarea turns CRLF into LF. Do the same for the whole note, so the offsets below
-  // and the hidden part agree with what the editor shows.
   text = text.replace(/\r\n?/g, '\n');
   const split = unraveled ? -1 : openFromOffset(text);
   foldedSource = split > 0 ? text.slice(0, split) : '';
   const shown = text.slice(foldedSource.length);
   if (content.value !== shown) content.value = shown;
-  // The save limit counts the hidden text as well.
   content.maxLength = Math.max(0, 200000 - foldedSource.length);
   updateFoldNote();
 }
@@ -631,7 +632,7 @@ function taskLineOffsets(source) {
   return offsets;
 }
 function toggleTaskLine(line) {
-  return line.replace(/\[([ xX])\]/, (match, state) => state === ' ' ? '[x]' : '[ ]');
+  return line.replace(/\[([ xX])\]/, (_, state) => state === ' ' ? '[x]' : '[ ]');
 }
 // A click on a preview check box flips the matching source line without
 // moving the editor's focus or scroll position.
@@ -641,16 +642,28 @@ preview.addEventListener('change', event => {
   const text = noteText();
   const offset = taskLineOffsets(text)[Number(box.dataset.task)];
   if (offset === undefined) { renderPreview(); return; }
-  const end = text.indexOf('\n', offset);
-  const lineEnd = end === -1 ? text.length : end;
-  const line = toggleTaskLine(text.slice(offset, lineEnd));
-  // A task in a folded week lives outside the textarea.
-  if (offset < foldedSource.length) foldedSource = foldedSource.slice(0, offset) + line + foldedSource.slice(lineEnd);
-  else content.setRangeText(line, offset - foldedSource.length, lineEnd - foldedSource.length, 'preserve');
+  const lines = text.slice(offset).split('\n');
+  const done = /\[([ xX])\]/.exec(lines[0])[1] === ' ';
+  lines[0] = toggleTaskLine(lines[0]);
+  // A parent gives its new state to its subtasks.
+  const subtasks = NoteTokenizer.subtaskLines(lines, 0);
+  for (const at of subtasks) lines[at] = NoteTokenizer.setTaskDone(lines[at], done);
+  const changed = lines.slice(0, (subtasks[subtasks.length - 1] || 0) + 1).join('\n');
+  const end = offset + changed.length;
+  // A task in a folded week lives outside the textarea, and its subtasks can
+  // sit on the other side of the fold. Each part gets its share of the change.
+  const fold = foldedSource.length;
+  if (offset < fold) {
+    const cut = Math.min(end, fold) - offset;
+    foldedSource = foldedSource.slice(0, offset) + changed.slice(0, cut) + foldedSource.slice(offset + cut);
+  }
+  if (end > fold) {
+    const start = Math.max(offset, fold);
+    content.setRangeText(changed.slice(start - offset), start - fold, end - fold, 'preserve');
+  }
   content.dispatchEvent(new Event('input', { bubbles: true }));
 });
-// ⌘L: turn the selected lines into tasks, or flip tasks between done and
-// not done. A plain line becomes "- [ ] line"; a list item keeps its marker.
+// ⌘L: turn the selected lines into tasks, or flip tasks between done and not done.
 function toggleTasks() {
   if (content.disabled || busy || mode !== 'active') return;
   const value = content.value;
@@ -662,10 +675,7 @@ function toggleTasks() {
   const allTasks = states.every(state => state !== null);
   const allDone = allTasks && states.every(Boolean);
   const changed = lines.map((line, index) => {
-    if (states[index] !== null) {
-      if (!allTasks) return line;
-      return allDone ? line.replace(/\[[xX]\]/, '[ ]') : line.replace(/\[ \]/, '[x]');
-    }
+    if (states[index] !== null) return !allTasks ? line : allDone ? line.replace(/\[[xX]\]/, '[ ]') : line.replace(/\[ \]/, '[x]');
     const list = /^(\s*(?:[-*+]|\d+[.)])\s+)(.*)$/.exec(line);
     if (list) return list[1] + '[ ] ' + list[2];
     const indent = /^\s*/.exec(line)[0];
@@ -679,8 +689,6 @@ function toggleTasks() {
   else content.setSelectionRange(start, start + text.length);
 }
 function replaceSelection(text, start, end) {
-  // Formatting belongs to the live history. Assigning a new live value
-  // through the hidden textarea would erase all preceding undo steps.
   if (editor.dataset.view === 'live') {
     live.setRangeText(text, start, end, 'end');
     content.value = live.value;
@@ -704,41 +712,37 @@ function wrapSelection(marker) {
   const value = content.value;
   const selected = value.slice(start, end);
   const len = marker.length;
-  if (selected.length === 0) {
+  if (!selected) {
     const open = value.lastIndexOf(marker, start - 1);
     const close = value.indexOf(marker, start);
     if (open !== -1 && close !== -1 && open !== close && open + len <= start && start <= close) {
       if (len === 1 && (value[open - 1] === '*' || value[close + len] === '*')) {
-        const spanStart = open - 1;
-        const spanEnd = close + len + 1;
-        replaceSelection('*' + value.slice(spanStart, spanEnd) + '*', spanStart, spanEnd);
+        replaceSelection('*' + value.slice(open - 1, close + len + 1) + '*', open - 1, close + len + 1);
         content.setSelectionRange(start + 1, start + 1);
       } else {
-        const inner = value.slice(open + len, close);
-        replaceSelection(inner, open, close + len);
+        replaceSelection(value.slice(open + len, close), open, close + len);
         content.setSelectionRange(start - len, start - len);
       }
       return;
     }
   }
-  const wrapped = selected.length >= len * 2 && selected.startsWith(marker) && selected.endsWith(marker)
-    && !(len === 1 && selected.startsWith('**') && selected.endsWith('**'));
-  if (wrapped) {
-    const inner = selected.slice(len, selected.length - len);
+  if (selected.length >= len * 2 && selected.startsWith(marker) && selected.endsWith(marker)
+      && !(len === 1 && selected.startsWith('**') && selected.endsWith('**'))) {
+    const inner = selected.slice(len, -len);
     replaceSelection(inner, start, end);
     content.setSelectionRange(start, start + inner.length);
     return;
   }
   const insideBold = len === 1 && value.slice(start - 2, start) === '**' && value.slice(end, end + 2) === '**';
   if (!insideBold && start >= len && value.slice(start - len, start) === marker && value.slice(end, end + len) === marker) {
-    const inner = value.slice(start, end);
-    replaceSelection(inner, start - len, end + len);
+    replaceSelection(selected, start - len, end + len);
     content.setSelectionRange(start - len, end - len);
     return;
   }
   replaceSelection(marker + selected + marker, start, end);
   content.setSelectionRange(start + len, end + len);
 }
+
 function updateControls() {
   const trashed = Boolean(current?.deleted_at);
   content.disabled = busy || trashed || (mode === 'trash' && !current);
@@ -751,15 +755,13 @@ function updateControls() {
   purgeButton.disabled = busy;
   newButton.hidden = mode === 'trash';
   newButton.disabled = busy;
-  document.querySelector('#mobile-rename').disabled = busy || !current || mode !== 'active';
-  const readOnly = mode === 'trash' || trashed;
-  imageButton.hidden = readOnly;
+  $('#mobile-rename').disabled = busy || !current || mode !== 'active';
+  imageButton.hidden = mode === 'trash' || trashed;
   imageButton.disabled = busy;
   trashLabel.textContent = mode === 'trash' ? 'Back' : 'Trash';
   trashButton.title = mode === 'trash' ? 'Back to notes' : 'Trash';
   trashButton.setAttribute('aria-label', trashButton.title);
 }
-// The last-edited date under each title: a time today, "Yesterday", or the day.
 function noteDate(iso) {
   if (!iso) return '';
   const date = new Date(iso);
@@ -768,8 +770,8 @@ function noteDate(iso) {
   if (days === 1) return 'Yesterday';
   return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: days > 300 ? 'numeric' : undefined });
 }
-// Search looks in titles and in the text. The list shows the matches until the box is empty.
-const searchBox = document.querySelector('#search');
+
+const searchBox = $('#search');
 let searchQuery = '';
 let searchResults = [];
 let searchTimer = 0;
@@ -788,51 +790,36 @@ searchBox.addEventListener('input', () => {
 searchBox.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || !searchBox.value) return;
   event.preventDefault();
-  searchBox.value = '';
-  searchQuery = '';
+  searchBox.value = searchQuery = '';
   render();
 });
-// The bin shows paper when the trash holds a note.
 async function refreshBin() {
-  try {
-    const trashed = await api('?trash=1');
-    bin.classList.toggle('full', trashed.length > 0);
-  } catch {}
+  try { bin.classList.toggle('full', (await api('?trash=1')).length > 0); } catch {}
 }
 function render() {
-  document.querySelector('main').dataset.noteTitle = current?.title || (mode === 'trash' ? 'Trash' : 'New note');
+  main.dataset.noteTitle = current?.title || (mode === 'trash' ? 'Trash' : 'New note');
   if (renaming) return;
   list.replaceChildren();
   const shown = mode === 'active' && searchQuery ? searchResults : notes;
   for (const note of shown) {
-    const button = document.createElement('button');
-    button.className = 'note' + (note.id === current?.id ? ' active' : '');
-    button.dataset.id = note.id;
-    const name = document.createElement('span');
-    name.className = 'note-title';
-    name.textContent = note.title;
-    const when = document.createElement('span');
-    when.className = 'note-date';
-    when.textContent = noteDate(note.updated_at || note.deleted_at);
-    button.append(name, when);
-    button.title = mode === 'active' ? note.title + ' — double-click to rename' : note.title;
-    button.onclick = () => {
-      const now = Date.now();
-      if (lastClick.id === note.id && now - lastClick.time < 350) {
-        lastClick = { id: null, time: 0 };
-        if (mode === 'active') startRename(note.id);
-        return;
-      }
-      lastClick = { id: note.id, time: now };
-      openNote(note.id);
-    };
-    list.append(button);
+    list.append(el('button', {
+      class: 'note' + (note.id === current?.id ? ' active' : ''),
+      dataset: { id: note.id },
+      title: mode === 'active' ? note.title + ' — double-click to rename' : note.title,
+      onclick: () => {
+        const now = Date.now();
+        if (lastClick.id === note.id && now - lastClick.time < 350) {
+          lastClick = { id: null, time: 0 };
+          if (mode === 'active') startRename(note.id);
+          return;
+        }
+        lastClick = { id: note.id, time: now };
+        openNote(note.id);
+      },
+    }, el('span', { class: 'note-title', text: note.title }), el('span', { class: 'note-date', text: noteDate(note.updated_at || note.deleted_at) })));
   }
   if (!shown.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.textContent = mode === 'trash' ? 'Trash is empty.' : searchQuery ? 'No note matches.' : 'Your first page starts here.';
-    list.append(empty);
+    list.append(el('div', { class: 'empty', text: mode === 'trash' ? 'Trash is empty.' : searchQuery ? 'No note matches.' : 'Your first page starts here.' }));
   }
 }
 async function startRename(id) {
@@ -841,34 +828,19 @@ async function startRename(id) {
   const button = [...list.querySelectorAll('.note')].find(item => item.dataset.id === id);
   const note = notes.find(item => item.id === id);
   if (!button || !note || mode !== 'active') { renaming = false; return; }
-  const input = document.createElement('input');
-  input.className = 'rename';
-  input.value = note.title;
-  input.maxLength = 200;
-  input.setAttribute('aria-label', 'Rename note');
-  button.replaceWith(input);
-  input.focus();
-  input.select();
-  let done = false;
-  const finish = async keep => {
-    if (done) return;
-    done = true;
-    const value = input.value.trim();
-    input.replaceWith(button);
-    renaming = false;
-    render();
-    if (keep && value && value !== note.title) await renameNote(id, value);
-  };
-  input.onblur = () => finish(true);
-  input.onkeydown = event => {
-    if (event.key === 'Enter') { event.preventDefault(); finish(true); }
-    else if (event.key === 'Escape') { event.preventDefault(); finish(false); }
-  };
+  inlineRename(button, note.title, {
+    className: 'rename', label: 'Rename note',
+    async onFinish(keep, value, input) {
+      input.replaceWith(button);
+      renaming = false;
+      render();
+      if (keep && value && value !== note.title) await renameNote(id, value);
+    },
+  });
 }
-document.querySelector('#mobile-rename').addEventListener('click', () => {
+$('#mobile-rename').addEventListener('click', () => {
   if (busy || !current || mode !== 'active') return;
-  searchBox.value = '';
-  searchQuery = '';
+  searchBox.value = searchQuery = '';
   render();
   window.mobileNavigation?.open();
   startRename(current.id);
@@ -876,33 +848,23 @@ document.querySelector('#mobile-rename').addEventListener('click', () => {
 async function renameNote(id, newTitle) {
   try {
     const note = await api('/' + id);
-    const saved = await api('/' + id, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: newTitle, content: note.content, version: note.version }),
-    });
+    const saved = await api('/' + id, { method: 'PUT', body: { title: newTitle, content: note.content, version: note.version } });
     notes = notes.map(item => item.id === saved.id ? { ...item, title: saved.title } : item);
     if (current?.id === saved.id) current = { ...current, title: saved.title, version: saved.version };
     message('Renamed');
     render();
   } catch (error) { message(error.message, true); }
 }
-function setBusy(value) {
-  busy = value;
-  updateControls();
-  render();
-}
+function setBusy(value) { busy = value; updateControls(); render(); }
 function resetDraft() {
   showReport(false);
   clearTimeout(timer);
   current = null;
   closePinnedEditor();
   restoreWeekPick(null);
-  foldedSource = '';
-  content.value = '';
+  foldedSource = content.value = '';
   renderPreview();
-  dirty = false;
-  blocked = false;
+  dirty = blocked = false;
   blockedMessage = '';
   updateControls();
   render();
@@ -913,22 +875,17 @@ function show(note) {
   restoreWeekPick(note.id);
   setNoteText(note.content);
   renderPreview();
-  dirty = false;
-  blocked = false;
+  dirty = blocked = false;
   blockedMessage = '';
   updateControls();
   render();
   document.dispatchEvent(new Event('note-shown'));
-  // Wait for the restored note layout, and ignore a stale jump after switching.
   const text = noteText();
-  requestAnimationFrame(() => {
-    if (current === note && noteText() === text) scrollToLatestDay();
-  });
+  requestAnimationFrame(() => { if (current === note && noteText() === text) scrollToLatestDay(); });
 }
 function schedule() {
   clearTimeout(timer);
-  if (blocked || mode === 'trash') return;
-  timer = setTimeout(saveNote, AUTOSAVE_DELAY);
+  if (!blocked && mode !== 'trash') timer = setTimeout(saveNote, AUTOSAVE_DELAY);
 }
 async function flush() {
   clearTimeout(timer);
@@ -942,11 +899,7 @@ async function saveNote() {
   if (mode === 'trash') return false;
   while (savingPromise) { try { await savingPromise; } catch {} }
   if (!dirty) { if (current) message('Saved'); return true; }
-  if (!current && !noteText()) {
-    dirty = false;
-    message('New note');
-    return true;
-  }
+  if (!current && !noteText()) { dirty = false; message('New note'); return true; }
   savingPromise = doSave();
   try {
     await savingPromise;
@@ -958,15 +911,10 @@ async function saveNote() {
     if (error.status === 409 || error.status === 410) {
       blocked = true;
       blockedMessage = error.message;
-      if (error.status === 410 && current) {
-        notes = notes.filter(item => item.id !== current.id);
-        render();
-      }
+      if (error.status === 410 && current) { notes = notes.filter(item => item.id !== current.id); render(); }
     }
     return false;
-  } finally {
-    savingPromise = null;
-  }
+  } finally { savingPromise = null; }
 }
 async function doSave() {
   message('Saving…');
@@ -974,8 +922,7 @@ async function doSave() {
   const sentContent = noteText();
   const saved = await api(current ? '/' + current.id : '', {
     method: current ? 'PUT' : 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: sentTitle, content: sentContent, version: current?.version }),
+    body: { title: sentTitle, content: sentContent, version: current?.version },
   });
   current = saved;
   notes = [saved, ...notes.filter(item => item.id !== saved.id)];
@@ -992,15 +939,11 @@ async function doSave() {
   render();
 }
 async function openNote(id, { active = false } = {}) {
-  if (busy) return;
-  if (!(await flush())) return;
+  if (busy || !(await flush())) return;
   setBusy(true);
   message('Loading…');
   try {
-    if (active && mode === 'trash') {
-      notes = await api('');
-      mode = 'active';
-    }
+    if (active && mode === 'trash') { notes = await api(''); mode = 'active'; }
     show(await api('/' + id));
     message(current.deleted_at ? 'In trash — restore it to edit.' : 'Saved');
   } catch (error) { message(error.message, true); }
@@ -1013,8 +956,7 @@ document.addEventListener('interview-note-saved', event => {
   render();
 });
 newButton.onclick = async () => {
-  if (busy || mode === 'trash') return;
-  if (!(await flush())) return;
+  if (busy || mode === 'trash' || !(await flush())) return;
   resetDraft();
   message('New note');
   if (phoneLayout.matches) { view = 'edit'; applyView(); }
@@ -1022,8 +964,7 @@ newButton.onclick = async () => {
   content.focus();
 };
 trashButton.onclick = async () => {
-  if (busy) return;
-  if (mode === 'active' && !(await flush())) return;
+  if (busy || (mode === 'active' && !(await flush()))) return;
   mode = mode === 'active' ? 'trash' : 'active';
   resetDraft();
   setBusy(true);
@@ -1038,6 +979,26 @@ trashButton.onclick = async () => {
     else { message('New note'); content.focus(); }
   }
 };
+async function removeCurrent(query, confirmText, statusText, emptyText) {
+  if (!confirm(confirmText)) return;
+  clearTimeout(timer);
+  setBusy(true);
+  let moveOn = false;
+  try {
+    await api('/' + current.id + query, { method: 'DELETE' });
+    notes = notes.filter(item => item.id !== current.id);
+    current = null;
+    dirty = false;
+    message(statusText);
+    refreshBin();
+    moveOn = true;
+  } catch (error) { message(error.message, true); }
+  finally { setBusy(false); }
+  if (moveOn) {
+    if (notes.length) await openNote(notes[0].id);
+    else { resetDraft(); message(emptyText); }
+  }
+}
 deleteButton.onclick = async () => {
   if (busy || mode === 'trash') return;
   if (!current) {
@@ -1047,24 +1008,7 @@ deleteButton.onclick = async () => {
     content.focus();
     return;
   }
-  if (!confirm('Move "' + current.title + '" to trash?')) return;
-  clearTimeout(timer);
-  setBusy(true);
-  let moveOn = false;
-  try {
-    await api('/' + current.id, { method: 'DELETE' });
-    notes = notes.filter(item => item.id !== current.id);
-    current = null;
-    dirty = false;
-    message('Moved to trash');
-    refreshBin();
-    moveOn = true;
-  } catch (error) { message(error.message, true); }
-  finally { setBusy(false); }
-  if (moveOn) {
-    if (notes.length) await openNote(notes[0].id);
-    else { resetDraft(); message('Moved to trash'); }
-  }
+  await removeCurrent('', `Move "${current.title}" to trash?`, 'Moved to trash', 'Moved to trash');
 };
 restoreButton.onclick = async () => {
   if (busy || !current?.deleted_at) return;
@@ -1082,32 +1026,20 @@ restoreButton.onclick = async () => {
 };
 purgeButton.onclick = async () => {
   if (busy || !current?.deleted_at) return;
-  if (!confirm('Delete "' + current.title + '" forever? This cannot be undone.')) return;
-  setBusy(true);
-  let moveOn = false;
-  try {
-    await api('/' + current.id + '?forever=1', { method: 'DELETE' });
-    notes = notes.filter(item => item.id !== current.id);
-    current = null;
-    dirty = false;
-    message('Deleted forever');
-    refreshBin();
-    moveOn = true;
-  } catch (error) { message(error.message, true); }
-  finally { setBusy(false); }
-  if (moveOn) {
-    if (notes.length) await openNote(notes[0].id);
-    else { resetDraft(); message('Trash is empty.'); }
-  }
+  await removeCurrent('?forever=1', `Delete "${current.title}" forever? This cannot be undone.`, 'Deleted forever', 'Trash is empty.');
 };
-content.addEventListener('input', event => {
+
+const REFOLD_PAUSE = 800;
+let refoldTimer;
+content.addEventListener('input', () => {
   dirty = true;
   renderPreview();
   message(blocked ? blockedMessage : 'Unsaved', blocked);
   schedule();
+  clearTimeout(refoldTimer);
+  refoldTimer = setTimeout(refoldKeepingCaret, REFOLD_PAUSE);
 });
-// In split view the two panes scroll together, whichever one you scroll. A pane that
-// was moved by the other is not allowed to move the first one back.
+// In split view the two panes scroll together, whichever one you scroll.
 const movedByCode = new Set();
 function followScroll(from, to) {
   from.addEventListener('scroll', () => {
@@ -1119,15 +1051,14 @@ function followScroll(from, to) {
     if (Math.abs(to.scrollTop - next) < 1) return;
     movedByCode.add(to);
     to.scrollTop = next;
-    // If the browser did not report a scroll, do not leave the mark behind.
     requestAnimationFrame(() => requestAnimationFrame(() => movedByCode.delete(to)));
   }, { passive: true });
 }
 followScroll(content, preview);
 followScroll(preview, content);
+
 let tabMovesFocus = false;
-function editorKeydown(event) {
-  const content = event.currentTarget;
+content.addEventListener('keydown', event => {
   if (event.key === 'Escape') { tabMovesFocus = true; return; }
   if (event.key !== 'Tab') { tabMovesFocus = false; return; }
   if (tabMovesFocus || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1138,68 +1069,53 @@ function editorKeydown(event) {
       let ok = false;
       content.setSelectionRange(start - 1, start);
       try { ok = document.execCommand('delete'); } catch {}
-      if (!ok) {
-        content.setRangeText('', start - 1, start, 'end');
-        content.dispatchEvent(new Event('input', { bubbles: true }));
-      }
+      if (!ok) { content.setRangeText('', start - 1, start, 'end'); content.dispatchEvent(new Event('input', { bubbles: true })); }
     }
     return;
   }
   replaceSelection('\t', content.selectionStart, content.selectionEnd);
-}
-content.addEventListener('keydown', editorKeydown);
-content.addEventListener('blur', () => { tabMovesFocus = false; });
+});
+content.addEventListener('blur', () => { tabMovesFocus = false; clearTimeout(refoldTimer); refoldKeepingCaret(); });
+
 const VIEW_KEY = 'noteView';
-try {
-  const saved = localStorage.getItem(VIEW_KEY);
-  if (saved && ['edit', 'live', 'split', 'preview'].includes(saved)) view = saved;
-} catch {}
+const savedView = store.get(VIEW_KEY);
+if (savedView && ['edit', 'live', 'split', 'preview'].includes(savedView)) view = savedView;
 function applyView() {
   const shown = phoneLayout.matches && view === 'split' ? 'edit' : view;
   editor.dataset.view = shown;
   for (const button of viewButtons) {
-    button.classList.toggle('active', button.dataset.view === shown);
-    button.setAttribute('aria-pressed', String(button.dataset.view === shown));
+    const active = button.dataset.view === shown;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
   }
   if (shown !== 'edit') renderPreview();
 }
 for (const button of viewButtons) {
-  button.onclick = () => {
-    view = button.dataset.view;
-    applyView();
-    try { localStorage.setItem(VIEW_KEY, view); } catch {}
-  };
+  button.onclick = () => { view = button.dataset.view; applyView(); store.set(VIEW_KEY, view); };
 }
-applyView();
-// Focus mode keeps the note, its preview and the timer, and hides the rest.
-// The choice survives a reload, so a work day stays in focus until it is unticked.
+
 const FOCUS_KEY = 'noteFocus';
-const focusMode = document.querySelector('#focus-mode');
-try { focusMode.checked = localStorage.getItem(FOCUS_KEY) === '1'; } catch {}
+const focusMode = $('#focus-mode');
+focusMode.checked = store.get(FOCUS_KEY) === '1';
 function applyFocus() {
   document.body.classList.toggle('focus', focusMode.checked);
-  if (focusMode.checked && !phoneLayout.matches) {
-    editor.dataset.view = 'split';
-    renderPreview();
-  } else {
-    applyView();
-  }
+  if (focusMode.checked && !phoneLayout.matches) { editor.dataset.view = 'split'; renderPreview(); }
+  else applyView();
 }
 focusMode.addEventListener('change', () => {
   if (focusMode.checked) showReport(false);
   applyFocus();
-  try { localStorage.setItem(FOCUS_KEY, focusMode.checked ? '1' : '0'); } catch {}
+  store.set(FOCUS_KEY, focusMode.checked ? '1' : '0');
 });
 applyFocus();
 phoneLayout.addEventListener('change', applyFocus);
-// Split or join the source again, keeping the caret on the same text.
+
 function resplitSource() {
   const folded = foldedSource.length;
   const start = content.selectionStart + folded;
   const end = content.selectionEnd + folded;
   const text = noteText();
-  foldedSource = '';
-  content.value = '';
+  foldedSource = content.value = '';
   setNoteText(text);
   const shift = foldedSource.length;
   content.setSelectionRange(Math.max(0, start - shift), Math.max(0, end - shift));
@@ -1213,24 +1129,22 @@ function showUnraveled() {
   unravelButton.title = unraveled ? 'Fold the earlier weeks again' : 'Unravel: show every week and day';
   unravelButton.setAttribute('aria-label', unravelButton.title);
 }
-function toggleUnravel() {
-  unraveled = !unraveled;
-  showUnraveled();
-  resplitSource();
-}
+function toggleUnravel() { unraveled = !unraveled; showUnraveled(); resplitSource(); }
 unravelButton.addEventListener('click', toggleUnravel);
-// Edit the callout in place without unfolding history or moving either pane.
-const pinnedForm = document.querySelector('#pinned-form');
-const pinnedInput = document.querySelector('#pinned-input');
-const pinnedEdit = document.querySelector('#pinned-edit');
+foldToggle.addEventListener('click', toggleUnravel);
+showUnraveled();
+
+// Edit the pinned callout in place without unfolding history or moving either pane.
+const pinnedForm = $('#pinned-form');
+const pinnedInput = $('#pinned-input');
+const pinnedEdit = $('#pinned-edit');
 let pinnedDraft = null;
 function closePinnedEditor() {
   pinnedDraft = null;
   pinnedForm.hidden = true;
-  pinnedText.hidden = false;
-  pinnedEdit.hidden = false;
+  pinnedText.hidden = pinnedEdit.hidden = false;
 }
-function editPinnedReminder() {
+pinnedEdit.addEventListener('click', () => {
   if (mode !== 'active' || !current || blocked || busy) return;
   const pin = pinnedReminderAt(noteText());
   if (pin.end < 0) return;
@@ -1238,22 +1152,13 @@ function editPinnedReminder() {
   pinnedInput.value = pin.text;
   pinnedInput.setCustomValidity('');
   pinnedForm.hidden = false;
-  pinnedText.hidden = true;
-  pinnedEdit.hidden = true;
+  pinnedText.hidden = pinnedEdit.hidden = true;
   pinnedInput.focus();
-}
-pinnedEdit.addEventListener('click', editPinnedReminder);
-document.querySelector('#pinned-cancel').addEventListener('click', () => {
-  closePinnedEditor();
-  pinnedEdit.focus();
 });
+$('#pinned-cancel').addEventListener('click', () => { closePinnedEditor(); pinnedEdit.focus(); });
 pinnedInput.addEventListener('input', () => pinnedInput.setCustomValidity(''));
 pinnedForm.addEventListener('keydown', event => {
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    closePinnedEditor();
-    pinnedEdit.focus();
-  }
+  if (event.key === 'Escape') { event.preventDefault(); closePinnedEditor(); pinnedEdit.focus(); }
 });
 pinnedForm.addEventListener('submit', event => {
   event.preventDefault();
@@ -1266,8 +1171,7 @@ pinnedForm.addEventListener('submit', event => {
     return;
   }
   const text = pinnedInput.value.trim();
-  const replacement = '> [!pin] ' + text.split('\n').join('\n> ');
-  const updated = source.slice(0, pin.start) + replacement + source.slice(pin.end);
+  const updated = source.slice(0, pin.start) + '> [!pin] ' + text.split('\n').join('\n> ') + source.slice(pin.end);
   if (!text || updated.length > 200000) {
     pinnedInput.setCustomValidity(text ? 'The note exceeds the 200,000 character limit.' : 'Enter a reminder.');
     pinnedInput.reportValidity();
@@ -1284,16 +1188,7 @@ pinnedForm.addEventListener('submit', event => {
 });
 document.addEventListener('note-shown', closePinnedEditor);
 
-foldToggle.addEventListener('click', toggleUnravel);
-showUnraveled();
-// Starting a new day changes what the preview folds. The editor catches up when
-// you pause in the new day, or when you leave it. The caret keeps its place on the
-// screen, so the text above it goes away without moving what you type.
-const REFOLD_PAUSE = 800;
-let refoldTimer;
 function refoldKeepingCaret() {
-  // Replacing the live buffer clears its undo stack. Keep its source stable
-  // while editing; compact mode is restored when the note is opened again.
   if (unraveled || editor.dataset.view === 'live') return;
   const split = Math.max(0, openFromOffset(noteText()));
   if (split === foldedSource.length) return;
@@ -1305,66 +1200,55 @@ function refoldKeepingCaret() {
   if (content.clientWidth) content.scrollTop = Math.max(0, sourceOffsetTop(content.selectionEnd) - before);
   requestAnimationFrame(() => movedByCode.delete(content));
 }
-content.addEventListener('input', () => {
-  clearTimeout(refoldTimer);
-  refoldTimer = setTimeout(refoldKeepingCaret, REFOLD_PAUSE);
-});
-content.addEventListener('blur', () => {
-  clearTimeout(refoldTimer);
-  refoldKeepingCaret();
-});
+
 const SPELL_KEY = 'noteSpellcheck';
-try {
-  if (localStorage.getItem(SPELL_KEY) === '0') spellcheck.checked = false;
-} catch {}
-function applySpellcheck() { content.spellcheck = spellcheck.checked; }
-spellcheck.addEventListener('change', () => {
-  applySpellcheck();
-  try { localStorage.setItem(SPELL_KEY, spellcheck.checked ? '1' : '0'); } catch {}
-});
+if (store.get(SPELL_KEY) === '0') spellcheck.checked = false;
+const applySpellcheck = () => { content.spellcheck = spellcheck.checked; };
+spellcheck.addEventListener('change', () => { applySpellcheck(); store.set(SPELL_KEY, spellcheck.checked ? '1' : '0'); });
 applySpellcheck();
+
 document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && main.dataset.page === 'report' && !event.isComposing) {
+    event.preventDefault();
+    if (editingId) { editingId = null; renderReport(); return; }
+    showReport(false);
+    reportButton.focus();
+    return;
+  }
   if (!(event.metaKey || event.ctrlKey)) return;
-  // The selectionchange event can come after a fast key, so read the caret now.
   if (document.activeElement === live) content.setSelectionRange(live.selectionStart, live.selectionEnd);
   const key = event.key.toLowerCase();
-  if (key === 's') {
-    event.preventDefault();
-    if (!busy && mode === 'active') saveNote();
-  } else if ((key === 'b' || key === 'i') && (document.activeElement === content || document.activeElement === live)) {
-    event.preventDefault();
-    if (mode === 'active') wrapSelection(key === 'b' ? '**' : '*');
-  } else if (key === '\\' && !event.shiftKey && !event.altKey) {
-    event.preventDefault();
-    applyCollapsed(!document.body.classList.contains('collapsed'));
-  } else if (key === 'l' && (document.activeElement === content || document.activeElement === live) && !event.shiftKey && !event.altKey) {
-    event.preventDefault();
-    toggleTasks();
-  }
+  const inEditor = document.activeElement === content || document.activeElement === live;
+  if (key === 's') { event.preventDefault(); if (!busy && mode === 'active') saveNote(); }
+  else if ((key === 'b' || key === 'i') && inEditor) { event.preventDefault(); if (mode === 'active') wrapSelection(key === 'b' ? '**' : '*'); }
+  else if (key === '\\' && !event.shiftKey && !event.altKey) { event.preventDefault(); applyCollapsed(!document.body.classList.contains('collapsed')); }
+  else if (key === 'l' && inEditor && !event.shiftKey && !event.altKey) { event.preventDefault(); toggleTasks(); }
 });
 window.addEventListener('beforeunload', event => {
   if (dirty && mode === 'active') { event.preventDefault(); event.returnValue = ''; }
 });
-// The cheatsheet writes ⌘; on another system the same keys are Ctrl.
 if (!/Mac|iPhone|iPad/.test(navigator.platform)) document.querySelectorAll('.menu-cheat kbd').forEach(key => { key.textContent = key.textContent.replace('⌘', 'Ctrl '); });
-// The less used controls wait in the more menu: Focus, Spell check and Delete.
-const moreButton = document.querySelector('#more');
-const moreMenu = document.querySelector('#more-menu');
-function showMore(open, restoreFocus = false) {
-  moreMenu.hidden = !open;
-  moreButton.setAttribute('aria-expanded', String(open));
-  if (!open && restoreFocus) moreButton.focus();
+
+function bindPopup(container, trigger, menu, { onOpen, stopEscape = false } = {}) {
+  const show = (open, restoreFocus = false) => {
+    menu.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+    if (open) onOpen?.();
+    else if (restoreFocus) trigger.focus();
+  };
+  trigger.addEventListener('click', () => show(menu.hidden));
+  document.addEventListener('click', event => { if (!container.contains(event.target)) show(false); });
+  container.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !menu.hidden) { event.preventDefault(); if (stopEscape) event.stopPropagation(); show(false, true); }
+  });
+  return show;
 }
-moreButton.addEventListener('click', () => showMore(moreMenu.hidden));
+const moreMenu = $('#more-menu');
+const showMore = bindPopup($('.more'), $('#more'), moreMenu, { stopEscape: true });
 moreMenu.addEventListener('click', event => { if (event.target.closest('button')) showMore(false); });
-document.addEventListener('click', event => { if (!event.target.closest('.more')) showMore(false); });
-document.querySelector('.more').addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !moreMenu.hidden) { event.preventDefault(); event.stopPropagation(); showMore(false, true); }
-});
-const SIZE_KEY = 'noteSize';
-const MOBILE_SIZE_KEY = 'noteMobileSize';
-const sizeKey = () => phoneLayout.matches ? MOBILE_SIZE_KEY : SIZE_KEY;
-const sizeOptions = document.querySelector('#size-options');
+
+const sizeKey = () => phoneLayout.matches ? 'noteMobileSize' : 'noteSize';
+const sizeOptions = $('#size-options');
 const sizeChoices = [...sizeOptions.querySelectorAll('[data-size]')];
 let noteSize = phoneLayout.matches ? '16' : '14';
 function applySize() {
@@ -1373,59 +1257,29 @@ function applySize() {
   size.setAttribute('aria-label', 'Text size: ' + noteSize + ' pixels');
   for (const choice of sizeChoices) choice.setAttribute('aria-pressed', String(choice.dataset.size === noteSize));
 }
-function showSizeOptions(open, restoreFocus = false) {
-  sizeOptions.hidden = !open;
-  size.setAttribute('aria-expanded', String(open));
-  if (open) sizeChoices.find(choice => choice.dataset.size === noteSize).focus();
-  else if (restoreFocus) size.focus();
-}
+const showSizeOptions = bindPopup($('.size-picker'), size, sizeOptions, {
+  onOpen: () => sizeChoices.find(choice => choice.dataset.size === noteSize)?.focus(),
+});
 function loadSize() {
   noteSize = phoneLayout.matches ? '16' : '14';
-  try {
-    const saved = localStorage.getItem(sizeKey());
-    if (sizeChoices.some(choice => choice.dataset.size === saved)) noteSize = saved;
-  } catch {}
+  const saved = store.get(sizeKey());
+  if (sizeChoices.some(choice => choice.dataset.size === saved)) noteSize = saved;
   applySize();
 }
 loadSize();
 phoneLayout.addEventListener('change', loadSize);
-renderPreview();
-size.onclick = () => showSizeOptions(sizeOptions.hidden);
 for (const choice of sizeChoices) {
-  choice.onclick = () => {
-    noteSize = choice.dataset.size;
-    applySize();
-    try { localStorage.setItem(sizeKey(), noteSize); } catch {}
-    showSizeOptions(false, true);
-  };
+  choice.onclick = () => { noteSize = choice.dataset.size; applySize(); store.set(sizeKey(), noteSize); showSizeOptions(false, true); };
 }
-document.addEventListener('click', event => {
-  if (!event.target.closest('.size-picker')) showSizeOptions(false);
+$('.size-picker').addEventListener('keydown', event => {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  if (sizeOptions.hidden) { showSizeOptions(true); return; }
+  const index = sizeChoices.indexOf(document.activeElement);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? sizeChoices.length - 1
+    : (index + (event.key === 'ArrowDown' ? 1 : -1) + sizeChoices.length) % sizeChoices.length;
+  sizeChoices[next].focus();
 });
-document.querySelector('.size-picker').addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !sizeOptions.hidden) {
-    event.preventDefault();
-    showSizeOptions(false, true);
-  } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-    event.preventDefault();
-    if (sizeOptions.hidden) { showSizeOptions(true); return; }
-    const index = sizeChoices.indexOf(document.activeElement);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? sizeChoices.length - 1
-      : (index + (event.key === 'ArrowDown' ? 1 : -1) + sizeChoices.length) % sizeChoices.length;
-    sizeChoices[next].focus();
-  }
-});
-async function init() {
-  setBusy(true);
-  try {
-    notes = await api('');
-    setBusy(false);
-    if (notes.length) await openNote(notes[0].id);
-    else { message('New note'); content.focus(); }
-  } catch (error) { setBusy(false); message(error.message, true); }
-}
-// Books read the address after the first note has loaded, so that a link to a book is not undone.
-init().then(() => { window.notesReady = true; window.routeBooks?.(); });
 
 // Images live separately from note text. Insert links only after upload succeeds.
 const MAX_IMAGE_BYTES = 1_500_000;
@@ -1463,13 +1317,11 @@ async function uploadImages(files) {
   setBusy(true);
   try {
     for (let index = 0; index < files.length; index += 1) {
-      message('Uploading image ' + (index + 1) + ' of ' + files.length + '…');
+      message(`Uploading image ${index + 1} of ${files.length}…`);
       const image = await prepareImage(files[index]);
-      const response = await fetch('/api/images', { method: 'POST', headers: { 'Content-Type': image.type }, body: image });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Image upload failed. Please try again.');
+      const result = await jsonApi('/api/images', '', { method: 'POST', headers: { 'Content-Type': image.type }, body: image });
       const caption = files[index].name.replace(/\.[^.]+$/, '').replace(/[\[\]\\\r\n]/g, ' ').trim().slice(0, 120);
-      links.push('![' + caption + '](' + result.url + ')');
+      links.push(`![${caption}](${result.url})`);
     }
   } catch (error) { failure = error.message || 'Image upload failed. Please try again.'; }
   finally { setBusy(false); }
@@ -1479,22 +1331,13 @@ async function uploadImages(files) {
       message('This note is full. Make room before adding images.', true);
       return;
     }
-    insertingImage = true;
-    try { replaceSelection(markdown, start, end); }
-    finally { insertingImage = false; }
-    if (view !== 'live') {
-      view = window.matchMedia('(max-width: 600px)').matches ? 'preview' : 'split';
-      applyView();
-    }
+    replaceSelection(markdown, start, end);
+    if (view !== 'live') { view = phoneLayout.matches ? 'preview' : 'split'; applyView(); }
   }
   if (failure) message(failure, true);
 }
 imageButton.onclick = () => imageFile.click();
-imageFile.onchange = () => {
-  const files = [...imageFile.files];
-  imageFile.value = '';
-  uploadImages(files);
-};
+imageFile.onchange = () => { uploadImages([...imageFile.files]); imageFile.value = ''; };
 for (const field of [content, live]) field.addEventListener('paste', event => {
   const files = [...(event.clipboardData?.files || [])];
   if (!files.length) return;
@@ -1502,152 +1345,92 @@ for (const field of [content, live]) field.addEventListener('paste', event => {
   event.stopImmediatePropagation();
   uploadImages(files);
 }, true);
-editor.addEventListener('dragover', event => {
-  if (![...event.dataTransfer.types].includes('Files')) return;
-  event.preventDefault();
-  event.dataTransfer.dropEffect = busy || content.disabled ? 'none' : 'copy';
-  if (!busy && !content.disabled) editor.classList.add('image-drop');
-});
-editor.addEventListener('dragleave', event => {
-  if (!editor.contains(event.relatedTarget)) editor.classList.remove('image-drop');
-});
-editor.addEventListener('drop', event => {
-  editor.classList.remove('image-drop');
-  const files = [...event.dataTransfer.files];
-  if (!files.length) return;
-  event.preventDefault();
-  uploadImages(files);
-});
-// A missed drop should never navigate away from an unsaved note.
+bindFileDrop(editor, 'image-drop', uploadImages, () => !busy && !content.disabled);
 for (const type of ['dragover', 'drop']) document.addEventListener(type, event => {
   if ([...event.dataTransfer.types].includes('Files')) event.preventDefault();
 });
-const imageViewer = document.querySelector('#image-viewer');
-const enlargedImage = document.querySelector('#enlarged-image');
+const imageViewer = $('#image-viewer');
+const enlargedImage = $('#enlarged-image');
 preview.addEventListener('click', event => {
-  const button = event.target.closest('.note-image');
-  if (!button) return;
-  const image = button.querySelector('img');
+  const image = event.target.closest('.note-image')?.querySelector('img');
+  if (!image) return;
   enlargedImage.src = image.src;
   enlargedImage.alt = image.alt;
-  document.querySelector('#image-caption').textContent = image.alt;
+  $('#image-caption').textContent = image.alt;
   imageViewer.showModal();
 });
-document.querySelector('#close-image').onclick = () => imageViewer.close();
+$('#close-image').onclick = () => imageViewer.close();
 imageViewer.addEventListener('click', event => { if (event.target === imageViewer) imageViewer.close(); });
 imageViewer.addEventListener('close', () => enlargedImage.removeAttribute('src'));
 preview.addEventListener('error', event => {
-  if (event.target.tagName !== 'IMG') return;
-  const button = event.target.closest('.note-image');
-  if (!button || button.querySelector('.image-error')) return;
-  const error = document.createElement('span');
-  error.className = 'image-error';
-  error.textContent = 'Image unavailable';
-  button.append(error);
+  const button = event.target.tagName === 'IMG' && event.target.closest('.note-image');
+  if (button && !button.querySelector('.image-error')) button.append(el('span', { class: 'image-error', text: 'Image unavailable' }));
 }, true);
 
-// Time tracker. One entry runs at a time. Entries live in D1, so the clock
-// resumes after a reload or on another device. Totals are computed in the
-// browser's local time zone; an entry that crosses a day boundary counts
-// toward each day for the part that falls inside it.
-const task = document.querySelector('#task');
-const clock = document.querySelector('#clock');
-const toggleTimer = document.querySelector('#toggle-timer');
-const reportButton = document.querySelector('#report');
-const closeReport = document.querySelector('#close-report');
-const reportView = document.querySelector('#report-view');
-const weekChart = document.querySelector('#week-chart');
-const entriesView = document.querySelector('#entries');
-const main = document.querySelector('main');
+// Time tracker. One entry runs at a time. Totals are computed in local time.
+const task = $('#task');
+const clock = $('#clock');
+const toggleTimer = $('#toggle-timer');
+const reportButton = $('#report');
+const reportView = $('#report-view');
+const weekChart = $('#week-chart');
+const entriesView = $('#entries');
 const sums = {
-  today: [document.querySelector('#sum-today'), document.querySelector('#report-today')],
-  week: [document.querySelector('#sum-week'), document.querySelector('#report-week')],
-  month: [document.querySelector('#sum-month'), document.querySelector('#report-month')],
+  today: [$('#sum-today'), $('#report-today')],
+  week: [$('#sum-week'), $('#report-week')],
+  month: [$('#sum-month'), $('#report-month')],
 };
-
-const REFRESH_INTERVAL = 60_000;
-const HEARTBEAT_INTERVAL = 5 * 60_000;
 let entries = [];
 let running = null;
 let timerBusy = false;
 let editingId = null;
 let clockTick = null;
 
-async function timeApi(path, options) {
-  const response = await fetch('/api/time' + path, options);
-  let result = {};
-  try { result = await response.json(); } catch {}
-  if (!response.ok) throw new Error(result.error || 'Something went wrong. Please try again.');
-  return result;
-}
-function startOfDay(date) { return new Date(date.getFullYear(), date.getMonth(), date.getDate()); }
-function startOfWeek(date) {
-  const day = startOfDay(date);
-  day.setDate(day.getDate() - ((day.getDay() + 6) % 7)); // Monday
-  return day;
-}
-function startOfMonth(date) { return new Date(date.getFullYear(), date.getMonth(), 1); }
-function addDays(date, days) { const next = new Date(date); next.setDate(next.getDate() + days); return next; }
-function entryEnd(entry, now) { return entry.stopped_at ? Date.parse(entry.stopped_at) : now; }
-function overlap(entry, from, to, now) {
-  const start = Math.max(Date.parse(entry.started_at), from.getTime());
-  const end = Math.min(entryEnd(entry, now), to.getTime());
-  return Math.max(0, end - start);
-}
-function total(from, to, now) {
-  return entries.reduce((sum, entry) => sum + overlap(entry, from, to, now), 0);
-}
-function formatHours(ms) {
-  const minutes = Math.floor(ms / 60000);
-  return Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0');
-}
-function formatClock(ms) {
-  const seconds = Math.floor(ms / 1000);
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
-}
-function formatTime(iso) {
-  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-function formatDay(date) {
-  return date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
-}
-// Value for a datetime-local input, in local time, to the minute.
-function localInputValue(iso) {
-  const date = new Date(iso);
-  const pad = value => String(value).padStart(2, '0');
-  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
-    'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
-}
+const timeApi = (path, options) => jsonApi('/api/time', path, options);
+const startOfWeek = date => { const day = startOfDay(date); day.setDate(day.getDate() - ((day.getDay() + 6) % 7)); return day; };
+const startOfMonth = date => new Date(date.getFullYear(), date.getMonth(), 1);
+const addDays = (date, days) => { const next = new Date(date); next.setDate(next.getDate() + days); return next; };
+const entryEnd = (entry, now) => entry.stopped_at ? Date.parse(entry.stopped_at) : now;
+const overlap = (entry, from, to, now) => Math.max(0, Math.min(entryEnd(entry, now), to.getTime()) - Math.max(Date.parse(entry.started_at), from.getTime()));
+const total = (from, to, now) => entries.reduce((sum, entry) => sum + overlap(entry, from, to, now), 0);
+const pad2 = n => String(n).padStart(2, '0');
+const formatHours = ms => { const m = Math.floor(ms / 60000); return `${Math.floor(m / 60)}:${pad2(m % 60)}`; };
+const formatClock = ms => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 3600)}:${pad2(Math.floor((s % 3600) / 60))}:${pad2(s % 60)}`; };
+const formatTime = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const formatDay = date => date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+const localInputValue = iso => {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+
 function updateTotals() {
-  const now = Date.now();
-  const today = startOfDay(new Date());
+  const nowDate = new Date();
+  const now = nowDate.getTime();
+  const today = startOfDay(nowDate);
+  const week = startOfWeek(nowDate);
   const values = {
     today: total(today, addDays(today, 1), now),
-    week: total(startOfWeek(new Date()), addDays(startOfWeek(new Date()), 7), now),
-    month: total(startOfMonth(new Date()), new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1), now),
+    week: total(week, addDays(week, 7), now),
+    month: total(startOfMonth(nowDate), new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 1), now),
   };
-  for (const key of Object.keys(values)) {
-    for (const element of sums[key]) element.textContent = formatHours(values[key]);
+  for (const [key, value] of Object.entries(values)) {
+    for (const element of sums[key]) element.textContent = formatHours(value);
   }
 }
 function updateClock() {
-  clock.textContent = running ? formatClock(Date.now() - Date.parse(running.started_at)) : '0:00:00';
+  const elapsed = running ? Date.now() - Date.parse(running.started_at) : 0;
+  clock.textContent = running ? formatClock(elapsed) : '0:00:00';
   updateTotals();
-  if (running && main.dataset.page === 'report') renderRunningDurations();
-}
-function renderRunningDurations() {
-  const element = entriesView.querySelector('[data-id="' + running.id + '"] .entry-duration');
-  if (element) element.textContent = formatClock(Date.now() - Date.parse(running.started_at));
+  if (running && main.dataset.page === 'report') {
+    const duration = entriesView.querySelector(`[data-id="${running.id}"] .entry-duration`);
+    if (duration) duration.textContent = formatClock(elapsed);
+  }
 }
 function applyRunning() {
   running = entries.find(entry => !entry.stopped_at) || null;
   toggleTimer.textContent = running ? 'Stop' : 'Start';
   toggleTimer.classList.toggle('running', Boolean(running));
-  toggleTimer.disabled = timerBusy;
-  task.disabled = timerBusy;
+  toggleTimer.disabled = task.disabled = timerBusy;
   if (running) {
     if (document.activeElement !== task) task.value = running.description;
     document.title = 'Notes — ' + (running.description || 'Timer running');
@@ -1660,7 +1443,8 @@ function applyRunning() {
   updateClock();
 }
 async function loadEntries() {
-  const since = new Date(Math.min(startOfWeek(new Date()).getTime(), startOfMonth(new Date()).getTime()));
+  const now = new Date();
+  const since = new Date(Math.min(startOfWeek(now).getTime(), startOfMonth(now).getTime()));
   entries = await timeApi('?since=' + encodeURIComponent(since.toISOString()));
   applyRunning();
   if (main.dataset.page === 'report' && !editingId) renderReport();
@@ -1680,13 +1464,8 @@ toggleTimer.onclick = () => withTimer(async () => {
     task.value = stopped.description;
     message('Timer stopped');
   } else {
-    const started = await timeApi('', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ description: task.value.trim() }),
-    });
-    const now = started.started_at;
-    entries = [started, ...entries.map(entry => entry.stopped_at ? entry : { ...entry, stopped_at: now })];
+    const started = await timeApi('', { method: 'POST', body: { description: task.value.trim() } });
+    entries = [started, ...entries.map(entry => entry.stopped_at ? entry : { ...entry, stopped_at: started.started_at })];
     message('Timer started');
   }
   if (main.dataset.page === 'report') renderReport();
@@ -1694,144 +1473,77 @@ toggleTimer.onclick = () => withTimer(async () => {
 task.addEventListener('keydown', event => {
   if (event.key === 'Enter' && !running) { event.preventDefault(); toggleTimer.click(); }
 });
-// A description typed while the clock runs is saved to the running entry.
 task.addEventListener('change', () => {
   if (!running || task.value.trim() === running.description) return;
-  const id = running.id;
-  const description = task.value.trim();
-  timeApi('/' + id, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ description }),
-  }).then(saved => {
+  timeApi('/' + running.id, { method: 'PUT', body: { description: task.value.trim() } }).then(saved => {
     entries = entries.map(entry => entry.id === saved.id ? saved : entry);
     applyRunning();
     if (main.dataset.page === 'report') renderReport();
   }).catch(error => message(error.message, true));
 });
 
-// Report page: totals, a bar per day of the current week, and the entries of
-// the current month grouped by day, newest first.
 function renderWeekChart() {
-  const now = Date.now();
-  const weekStart = startOfWeek(new Date());
-  const today = startOfDay(new Date()).getTime();
-  const days = [];
-  for (let offset = 0; offset < 7; offset += 1) {
+  const nowDate = new Date();
+  const now = nowDate.getTime();
+  const weekStart = startOfWeek(nowDate);
+  const today = startOfDay(nowDate).getTime();
+  const days = Array.from({ length: 7 }, (_, offset) => {
     const from = addDays(weekStart, offset);
-    days.push({ from, ms: total(from, addDays(from, 1), now) });
-  }
+    return { from, ms: total(from, addDays(from, 1), now) };
+  });
   const max = Math.max(...days.map(day => day.ms), 1);
-  weekChart.replaceChildren();
-  for (const day of days) {
-    const bar = document.createElement('div');
-    bar.className = 'bar' + (day.from.getTime() === today ? ' today' : '');
-    const value = document.createElement('span');
-    value.className = 'bar-value';
-    value.textContent = day.ms ? formatHours(day.ms) : '';
-    const fill = document.createElement('div');
-    fill.className = 'bar-fill';
-    fill.style.height = Math.round((day.ms / max) * 100) + '%';
-    const label = document.createElement('span');
-    label.className = 'bar-label';
-    label.textContent = day.from.toLocaleDateString([], { weekday: 'short' });
-    bar.append(value, fill, label);
-    bar.title = formatDay(day.from) + ': ' + formatHours(day.ms);
-    weekChart.append(bar);
-  }
+  weekChart.replaceChildren(...days.map(day => el('div', {
+    class: 'bar' + (day.from.getTime() === today ? ' today' : ''),
+    title: `${formatDay(day.from)}: ${formatHours(day.ms)}`,
+  },
+    el('span', { class: 'bar-value', text: day.ms ? formatHours(day.ms) : '' }),
+    el('div', { class: 'bar-fill', style: { height: Math.round((day.ms / max) * 100) + '%' } }),
+    el('span', { class: 'bar-label', text: day.from.toLocaleDateString([], { weekday: 'short' }) }),
+  )));
 }
 function entryRow(entry) {
   const now = Date.now();
-  const row = document.createElement('div');
-  row.className = 'entry';
-  row.dataset.id = entry.id;
-  if (editingId === entry.id) {
-    row.classList.add('editing');
-    row.append(entryForm(entry));
-    return row;
-  }
-  const description = document.createElement('span');
-  description.className = 'entry-desc' + (entry.description ? '' : ' empty');
-  description.textContent = entry.description || 'No description';
-  description.title = entry.description;
-  const range = document.createElement('span');
-  range.className = 'entry-range';
-  range.textContent = formatTime(entry.started_at) + ' – ' + (entry.stopped_at ? formatTime(entry.stopped_at) : 'now');
-  const duration = document.createElement('span');
-  duration.className = 'entry-duration';
-  duration.textContent = entry.stopped_at ? formatHours(entryEnd(entry, now) - Date.parse(entry.started_at)) : formatClock(now - Date.parse(entry.started_at));
-  const actions = document.createElement('span');
-  actions.className = 'entry-actions';
-  if (entry.stopped_at) {
-    const edit = document.createElement('button');
-    edit.textContent = 'Edit';
-    edit.onclick = () => { editingId = entry.id; renderReport(); };
-    actions.append(edit);
-  }
-  const remove = document.createElement('button');
-  remove.className = 'danger';
-  remove.textContent = 'Delete';
-  remove.onclick = () => deleteEntry(entry);
-  actions.append(remove);
-  row.append(description, range, duration, actions);
-  return row;
+  if (editingId === entry.id) return el('div', { class: 'entry editing', dataset: { id: entry.id } }, entryForm(entry));
+  return el('div', { class: 'entry', dataset: { id: entry.id } },
+    el('span', { class: 'entry-desc' + (entry.description ? '' : ' empty'), text: entry.description || 'No description', title: entry.description }),
+    el('span', { class: 'entry-range', text: `${formatTime(entry.started_at)} – ${entry.stopped_at ? formatTime(entry.stopped_at) : 'now'}` }),
+    el('span', { class: 'entry-duration', text: entry.stopped_at ? formatHours(entryEnd(entry, now) - Date.parse(entry.started_at)) : formatClock(now - Date.parse(entry.started_at)) }),
+    el('span', { class: 'entry-actions' },
+      entry.stopped_at && el('button', { text: 'Edit', onclick: () => { editingId = entry.id; renderReport(); } }),
+      el('button', { class: 'danger', text: 'Delete', onclick: () => deleteEntry(entry) }),
+    ));
 }
 function entryForm(entry) {
-  const form = document.createElement('form');
-  form.className = 'entry-form';
-  const description = document.createElement('input');
-  description.type = 'text';
-  description.value = entry.description;
-  description.maxLength = 200;
-  description.placeholder = 'Description';
-  description.setAttribute('aria-label', 'Description');
-  const started = document.createElement('input');
-  started.type = 'datetime-local';
-  started.value = localInputValue(entry.started_at);
-  started.required = true;
-  started.setAttribute('aria-label', 'Start time');
-  const stopped = document.createElement('input');
-  stopped.type = 'datetime-local';
-  stopped.value = localInputValue(entry.stopped_at);
-  stopped.required = true;
-  stopped.setAttribute('aria-label', 'Stop time');
-  const actions = document.createElement('span');
-  actions.className = 'entry-form-actions';
-  const cancel = document.createElement('button');
-  cancel.type = 'button';
-  cancel.className = 'tool';
-  cancel.textContent = 'Cancel';
-  cancel.onclick = () => { editingId = null; renderReport(); };
-  const saveEntry = document.createElement('button');
-  saveEntry.type = 'submit';
-  saveEntry.className = 'tool';
-  saveEntry.textContent = 'Save';
-  actions.append(cancel, saveEntry);
-  form.append(description, started, stopped, actions);
-  form.onsubmit = event => {
-    event.preventDefault();
-    const startedAt = new Date(started.value);
-    const stoppedAt = new Date(stopped.value);
-    if (Number.isNaN(startedAt.getTime()) || Number.isNaN(stoppedAt.getTime())) { message('Give the entry a valid start and stop time.', true); return; }
-    if (stoppedAt < startedAt) { message('The stop time must come after the start time.', true); return; }
-    withTimer(async () => {
-      const saved = await timeApi('/' + entry.id, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ description: description.value.trim(), started_at: startedAt.toISOString(), stopped_at: stoppedAt.toISOString() }),
+  const description = el('input', { type: 'text', value: entry.description, maxLength: 200, placeholder: 'Description', 'aria-label': 'Description' });
+  const started = el('input', { type: 'datetime-local', value: localInputValue(entry.started_at), required: true, 'aria-label': 'Start time' });
+  const stopped = el('input', { type: 'datetime-local', value: localInputValue(entry.stopped_at), required: true, 'aria-label': 'Stop time' });
+  const form = el('form', {
+    class: 'entry-form',
+    onsubmit: event => {
+      event.preventDefault();
+      const startedAt = new Date(started.value);
+      const stoppedAt = new Date(stopped.value);
+      if (Number.isNaN(startedAt.getTime()) || Number.isNaN(stoppedAt.getTime())) { message('Give the entry a valid start and stop time.', true); return; }
+      if (stoppedAt < startedAt) { message('The stop time must come after the start time.', true); return; }
+      withTimer(async () => {
+        const saved = await timeApi('/' + entry.id, {
+          method: 'PUT', body: { description: description.value.trim(), started_at: startedAt.toISOString(), stopped_at: stoppedAt.toISOString() },
+        });
+        entries = entries.map(item => item.id === saved.id ? saved : item);
+        editingId = null;
+        message('Entry saved');
+        renderReport();
       });
-      entries = entries.map(item => item.id === saved.id ? saved : item);
-      editingId = null;
-      message('Entry saved');
-      renderReport();
-    });
-  };
+    },
+  }, description, started, stopped, el('span', { class: 'entry-form-actions' },
+    el('button', { type: 'button', class: 'tool', text: 'Cancel', onclick: () => { editingId = null; renderReport(); } }),
+    el('button', { type: 'submit', class: 'tool', text: 'Save' }),
+  ));
   description.focus();
   return form;
 }
 async function deleteEntry(entry) {
-  const label = entry.description ? '"' + entry.description + '"' : 'this entry';
-  if (!confirm('Delete ' + label + '? This cannot be undone.')) return;
+  if (!confirm(`Delete ${entry.description ? `"${entry.description}"` : 'this entry'}? This cannot be undone.`)) return;
   await withTimer(async () => {
     await timeApi('/' + entry.id, { method: 'DELETE' });
     entries = entries.filter(item => item.id !== entry.id);
@@ -1845,15 +1557,10 @@ function renderReport() {
   renderWeekChart();
   const now = Date.now();
   const monthStart = startOfMonth(new Date());
-  const shown = entries
-    .filter(entry => entryEnd(entry, now) >= monthStart.getTime())
+  const shown = entries.filter(entry => entryEnd(entry, now) >= monthStart.getTime())
     .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at));
-  entriesView.replaceChildren();
   if (!shown.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.textContent = 'No time tracked this month. Type a task and press Start.';
-    entriesView.append(empty);
+    entriesView.replaceChildren(el('div', { class: 'empty', text: 'No time tracked this month. Type a task and press Start.' }));
     return;
   }
   const groups = new Map();
@@ -1862,77 +1569,55 @@ function renderReport() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(entry);
   }
-  for (const [key, group] of groups) {
+  entriesView.replaceChildren(...[...groups].map(([key, group]) => {
     const day = new Date(key);
-    const section = document.createElement('section');
-    section.className = 'day';
-    const head = document.createElement('div');
-    head.className = 'day-head';
-    const title = document.createElement('span');
-    title.textContent = formatDay(day);
-    const sum = document.createElement('b');
-    sum.textContent = formatHours(total(day, addDays(day, 1), now));
-    head.append(title, sum);
-    section.append(head, ...group.map(entryRow));
-    entriesView.append(section);
-  }
+    return el('section', { class: 'day' },
+      el('div', { class: 'day-head' }, el('span', { text: formatDay(day) }), el('b', { text: formatHours(total(day, addDays(day, 1), now)) })),
+      ...group.map(entryRow));
+  }));
 }
+
+const subpages = [];
 function showReport(open) {
-  window.closeInterview?.();
-  window.closeBooks?.();
-  window.closeFiles?.();
+  for (const page of subpages) page.close?.();
   main.dataset.page = open ? 'report' : 'notes';
   reportView.hidden = !open;
   if (open) renderReport();
   else editingId = null;
 }
+function registerPage(page) {
+  subpages.push(page);
+  if (window.notesReady) page.route?.();
+}
+window.addEventListener('hashchange', () => { for (const page of subpages) page.route?.(); });
+window.App = { $, el, store, jsonApi, inlineRename, setStatus, formatBytes, armDelete, uploadFile, bindFileDrop, registerPage };
+
 reportButton.onclick = () => showReport(main.dataset.page !== 'report');
-closeReport.onclick = () => showReport(false);
-// Escape leaves the report, or an entry form inside it, and returns to the note.
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || main.dataset.page !== 'report' || event.isComposing) return;
-  event.preventDefault();
-  if (editingId) { editingId = null; renderReport(); return; }
-  showReport(false);
-  reportButton.focus();
-});
+$('#close-report').onclick = () => showReport(false);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') loadEntries().catch(error => message(error.message, true));
 });
+setInterval(() => { if (document.visibilityState === 'visible') loadEntries().catch(() => {}); }, 60_000);
 setInterval(() => {
-  if (document.visibilityState === 'visible') loadEntries().catch(() => {});
-}, REFRESH_INTERVAL);
-// While the clock runs, tell the server the page is awake. A laptop that
-// sleeps sends nothing, and the server then stops the entry at the last
-// heartbeat, so the sleep is not counted as work.
-async function heartbeat() {
   if (!running) return;
-  const updated = await timeApi('/' + running.id + '/heartbeat', { method: 'POST' });
-  if (updated.stopped_at) await loadEntries();
-}
-setInterval(() => { heartbeat().catch(() => {}); }, HEARTBEAT_INTERVAL);
+  timeApi('/' + running.id + '/heartbeat', { method: 'POST' })
+    .then(updated => { if (updated.stopped_at) return loadEntries(); })
+    .catch(() => {});
+}, 5 * 60_000);
 loadEntries().catch(error => message(error.message, true));
 
-// Let the textarea manage its own caret and scrolling. Only size the workspace
-// to the visible viewport; scrolling the document fights Android's keyboard.
-(() => {
+// Size the workspace to the visible viewport on phones without fighting Android's keyboard.
+if (window.visualViewport) {
   const viewport = window.visualViewport;
-  if (!viewport) return;
-  const fit = () => {
-    if (!phoneLayout.matches || viewport.scale !== 1) return;
-    document.documentElement.style.setProperty('--vvh', viewport.height + 'px');
-  };
+  const fit = () => { if (phoneLayout.matches && viewport.scale === 1) document.documentElement.style.setProperty('--vvh', viewport.height + 'px'); };
   viewport.addEventListener('resize', fit);
-  phoneLayout.addEventListener('change', () => {
-    document.documentElement.style.removeProperty('--vvh');
-    fit();
-  });
+  phoneLayout.addEventListener('change', () => { document.documentElement.style.removeProperty('--vvh'); fit(); });
   fit();
-})();
+}
 
 // The sidebar folds to a narrow rail with one button. The choice is remembered.
 const COLLAPSE_KEY = 'noteSidebarCollapsed';
-const collapseButton = document.querySelector('#collapse');
+const collapseButton = $('#collapse');
 function applyCollapsed(collapsed) {
   document.body.classList.toggle('collapsed', collapsed);
   collapseButton.textContent = collapsed ? '›' : '‹';
@@ -1940,10 +1625,22 @@ function applyCollapsed(collapsed) {
   collapseButton.title = label;
   collapseButton.setAttribute('aria-label', label);
   collapseButton.setAttribute('aria-expanded', String(!collapsed));
-  try { localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0'); } catch {}
+  store.set(COLLAPSE_KEY, collapsed ? '1' : '0');
 }
 collapseButton.addEventListener('click', () => applyCollapsed(!document.body.classList.contains('collapsed')));
-let startCollapsed = false;
-try { startCollapsed = localStorage.getItem(COLLAPSE_KEY) === '1'; } catch {}
-applyCollapsed(startCollapsed);
+applyCollapsed(store.get(COLLAPSE_KEY) === '1');
 refreshBin();
+
+async function init() {
+  setBusy(true);
+  try {
+    notes = await api('');
+    setBusy(false);
+    if (notes.length) await openNote(notes[0].id);
+    else { message('New note'); content.focus(); }
+  } catch (error) { setBusy(false); message(error.message, true); }
+}
+init().then(() => {
+  window.notesReady = true;
+  for (const page of subpages) page.route?.();
+});

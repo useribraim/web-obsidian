@@ -3,20 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dailyResponse } from '../daily-api.js';
-
-function database(sqlite) {
-  return {
-    prepare(sql) {
-      const statement = sqlite.prepare(sql);
-      let args = [];
-      return {
-        bind(...values) { args = values; return this; },
-        async first() { return statement.get(...args) ?? null; },
-        async run() { return { meta: { changes: Number(statement.run(...args).changes) } }; },
-      };
-    },
-  };
-}
+import { mockD1 } from './d1-mock.mjs';
 const request = (method, body, headers = {}) => new Request('https://obsidian.ibraim.ie/api/daily', {
   method, body: body === undefined ? undefined : JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...headers },
 });
@@ -25,7 +12,7 @@ const call = (env, method, body, headers) => dailyResponse(request(method, body,
 test('the daily list API stores, returns, and validates the list', async () => {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../migrations/0010_add_daily_list.sql', import.meta.url), 'utf8'));
-  const env = { DB: database(sqlite) };
+  const env = { DB: mockD1(sqlite) };
 
   assert.deepEqual(await (await call(env, 'GET')).json(), { items: [], done: [], done_on: '' });
 

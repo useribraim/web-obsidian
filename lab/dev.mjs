@@ -29,7 +29,6 @@ const PORT = Number(process.env.PORT) || 8788;
 
 const FEED = 'https://api.nationaltransport.ie/gtfsr/v2/Vehicles';
 const FRESH_MS = 62_000;
-const CACHE_KEY = 'buses';
 const AREA = { south: 52.9, north: 53.7, west: -6.7, east: -5.9 };
 
 const MIME = {

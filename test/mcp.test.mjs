@@ -4,32 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { mcpResponse } from '../mcp.js';
-
-function database(sqlite) {
-  return {
-    prepare(sql) {
-      const statement = sqlite.prepare(sql);
-      let args = [];
-      return {
-        bind(...values) { args = values; return this; },
-        async first() { return statement.get(...args); },
-        async all() { return { results: statement.all(...args) }; },
-        run() { return { meta: { changes: Number(statement.run(...args).changes) } }; },
-      };
-    },
-    async batch(statements) {
-      sqlite.exec('BEGIN');
-      try {
-        const results = statements.map(statement => statement.run());
-        sqlite.exec('COMMIT');
-        return results;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  };
-}
+import { mockD1 } from './d1-mock.mjs';
 
 function setup() {
   const sqlite = new DatabaseSync(':memory:');
@@ -51,7 +26,7 @@ function setup() {
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
   `);
-  return { sqlite, env: { DB: database(sqlite) } };
+  return { sqlite, env: { DB: mockD1(sqlite) } };
 }
 
 function jsonResult(result) {

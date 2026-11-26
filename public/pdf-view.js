@@ -1,27 +1,17 @@
-// A PDF reader built on pdf.js. The pages sit one below the other in a scroll
-// box. Only the pages near the screen are drawn, so a 400-page book stays light.
-// The page under the top edge is reported to the caller, which saves it.
+// A PDF reader built on pdf.js. Only pages near the screen are drawn, so a
+// 400-page book stays light. The page under the top edge is reported to the caller.
 (() => {
   const PAD = 16;
   const GAP = 12;
   const MAX_FIT_WIDTH = 1000;
-  // Safari refuses a canvas of more than about 16 million pixels.
-  const MAX_CANVAS_PIXELS = 16_000_000;
+  const MAX_CANVAS_PIXELS = 16_000_000; // Safari canvas pixel cap
 
-  // The main build of pdf.js needs very new browser features. A phone that lacks
-  // one of them gets the legacy build, which carries its own copies.
-  // Add ?legacy to the address to use the legacy build on any browser.
-  const modernBrowser = !/[?&]legacy\b/.test(location.search) && typeof Promise.withResolvers === 'function' &&
-    typeof Map.prototype.getOrInsertComputed === 'function' &&
-    typeof Math.sumPrecise === 'function' &&
-    typeof URL.parse === 'function' &&
-    typeof Uint8Array.fromBase64 === 'function' &&
-    typeof Uint8Array.prototype.toHex === 'function';
-  async function importBuild(folder) {
-    const lib = await import(folder + 'pdf.min.mjs');
-    lib.GlobalWorkerOptions.workerSrc = folder + 'pdf.worker.min.mjs';
-    return lib;
-  }
+  // Use the legacy pdf.js build on browsers lacking newest JS features, or with ?legacy.
+  const modernBrowser = !/[?&]legacy\b/.test(location.search) && [
+    Promise.withResolvers, Map.prototype.getOrInsertComputed, Math.sumPrecise,
+    URL.parse, Uint8Array.fromBase64, Uint8Array.prototype.toHex,
+  ].every(fn => typeof fn === 'function');
+
   let library = null;
   function loadPdfjs() {
     if (!library) {
@@ -29,7 +19,11 @@
       library = (async () => {
         let failure;
         for (const folder of builds) {
-          try { return await importBuild(folder); } catch (error) { failure = error; }
+          try {
+            const lib = await import(folder + 'pdf.min.mjs');
+            lib.GlobalWorkerOptions.workerSrc = folder + 'pdf.worker.min.mjs';
+            return lib;
+          } catch (error) { failure = error; }
         }
         throw failure;
       })().catch(error => {
@@ -50,13 +44,9 @@
       this.scroll.setAttribute('aria-label', 'Book pages');
       host.replaceChildren(this.scroll);
       this.pages = [];
-      this.zoom = 1;
-      this.scale = 1;
-      this.lastWidth = 0;
-      this.ready = false;
-      this.dead = false;
-      this.frame = 0;
-      this.resizeTimer = 0;
+      this.zoom = this.scale = 1;
+      this.lastWidth = this.frame = this.resizeTimer = 0;
+      this.ready = this.dead = false;
       this.scroll.addEventListener('scroll', () => this.scheduleReport(), { passive: true });
       this.resizeObserver = new ResizeObserver(() => {
         clearTimeout(this.resizeTimer);
@@ -74,13 +64,10 @@
       try { this.doc = await this.loading.promise; } catch (error) { throw new Error('Could not open this PDF: ' + (error?.message || error)); }
       if (this.dead) return;
       this.pageCount = this.doc.numPages;
-      const first = await this.doc.getPage(1);
+      const size = (await this.doc.getPage(1)).getViewport({ scale: 1 });
       if (this.dead) return;
-      const size = first.getViewport({ scale: 1 });
       this.baseWidth = size.width;
-      // Every page starts with the size of page 1. A page of another size is
-      // corrected when it is drawn.
-      this.pages = Array.from({ length: this.pageCount }, (_, index) => ({ n: index + 1, w: size.width, h: size.height, state: '', id: 0 }));
+      this.pages = Array.from({ length: this.pageCount }, (_, i) => ({ n: i + 1, w: size.width, h: size.height, state: '', id: 0 }));
       this.zoom = start.zoom || 1;
       this.build();
       this.layout();
@@ -90,21 +77,22 @@
     }
 
     build() {
+      const pageOf = entry => this.pages[Number(entry.target.dataset.n) - 1];
       this.near = new IntersectionObserver(entries => {
-        for (const entry of entries) if (entry.isIntersecting) this.draw(this.pages[Number(entry.target.dataset.n) - 1]);
+        for (const entry of entries) if (entry.isIntersecting) this.draw(pageOf(entry));
       }, { root: this.scroll, rootMargin: '150% 0px' });
       this.far = new IntersectionObserver(entries => {
-        for (const entry of entries) if (!entry.isIntersecting) this.release(this.pages[Number(entry.target.dataset.n) - 1]);
+        for (const entry of entries) if (!entry.isIntersecting) this.release(pageOf(entry));
       }, { root: this.scroll, rootMargin: '500% 0px' });
       const fragment = document.createDocumentFragment();
       for (const page of this.pages) {
-        page.el = document.createElement('div');
-        page.el.className = 'pdf-page';
-        page.el.dataset.n = page.n;
         page.canvas = document.createElement('canvas');
         page.canvas.width = page.canvas.height = 0;
         page.text = document.createElement('div');
         page.text.className = 'textLayer';
+        page.el = document.createElement('div');
+        page.el.className = 'pdf-page';
+        page.el.dataset.n = page.n;
         page.el.append(page.canvas, page.text);
         fragment.append(page.el);
       }
@@ -113,8 +101,7 @@
 
     layout() {
       this.lastWidth = this.scroll.clientWidth;
-      const available = Math.max(120, this.lastWidth - 2 * PAD);
-      this.scale = Math.min(available, MAX_FIT_WIDTH) / this.baseWidth * this.zoom;
+      this.scale = Math.min(Math.max(120, this.lastWidth - 2 * PAD), MAX_FIT_WIDTH) / this.baseWidth * this.zoom;
       for (const page of this.pages) this.sizePage(page);
     }
     sizePage(page) {
@@ -122,7 +109,6 @@
       page.el.style.height = page.h * this.scale + 'px';
       page.el.style.marginBottom = GAP + 'px';
     }
-    // Drawn pages are dropped and drawn again, at the new scale, when they show.
     relayout() {
       const at = this.position();
       for (const page of this.pages) this.release(page);
@@ -157,7 +143,6 @@
         page.task = pdfPage.render({ canvasContext: canvas.getContext('2d'), viewport, transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] });
         await page.task.promise;
         if (!alive()) return;
-        // The text layer makes the words selectable and findable with Ctrl+F.
         page.text.style.setProperty('--total-scale-factor', String(this.scale));
         page.textLayer = new this.lib.TextLayer({ textContentSource: pdfPage.streamTextContent(), container: page.text, viewport });
         await page.textLayer.render();
@@ -172,13 +157,10 @@
       page.state = '';
       try { page.task?.cancel(); } catch {}
       try { page.textLayer?.cancel(); } catch {}
-      page.task = null;
-      page.textLayer = null;
-      page.canvas.width = 0;
-      page.canvas.height = 0;
+      page.task = page.textLayer = null;
+      page.canvas.width = page.canvas.height = 0;
       page.text.replaceChildren();
     }
-    // A page taller or shorter than expected must not shift the page you are reading.
     resizePage(page, width, height) {
       const above = page.el.offsetTop + page.el.offsetHeight <= this.scroll.scrollTop;
       const before = page.el.offsetHeight;
@@ -193,8 +175,8 @@
       let low = 0;
       let high = this.pages.length - 1;
       while (low < high) {
-        const middle = (low + high + 1) >> 1;
-        if (this.pages[middle].el.offsetTop <= y + 1) low = middle; else high = middle - 1;
+        const mid = (low + high + 1) >> 1;
+        if (this.pages[mid].el.offsetTop <= y + 1) low = mid; else high = mid - 1;
       }
       const page = this.pages[low];
       return { page: page.n, offset: Math.min(1, Math.max(0, (y - page.el.offsetTop) / (page.el.offsetHeight || 1))) };
@@ -225,9 +207,8 @@
     async goToDestination(dest) {
       const target = typeof dest === 'string' ? await this.doc.getDestination(dest) : dest;
       if (!target) return;
-      const reference = target[0];
-      const index = Number.isInteger(reference) ? reference : await this.doc.getPageIndex(reference);
-      this.goTo(index + 1);
+      const ref = target[0];
+      this.goTo((Number.isInteger(ref) ? ref : await this.doc.getPageIndex(ref)) + 1);
     }
 
     setNight(night) { this.scroll.classList.toggle('night', night); }

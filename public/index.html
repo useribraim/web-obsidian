@@ -83,41 +83,7 @@
       </button><div class="size-picker"><button id="size" type="button" aria-label="Text size: 14 pixels" aria-expanded="false" aria-controls="size-options">14 px ▾</button><div id="size-options" role="group" aria-label="Text size" hidden><button type="button" data-size="8">8 px</button><button type="button" data-size="10">10 px</button><button type="button" data-size="12">12 px</button><button type="button" data-size="14">14 px</button><button type="button" data-size="16">16 px</button><button type="button" data-size="18">18 px</button><button type="button" data-size="20">20 px</button><button type="button" data-size="24">24 px</button></div></div></footer>
   </aside>
   <main id="app-main" data-page="notes">
-    <section id="interview-view" class="interview" aria-label="Interview prep">
-      <div class="interview-content">
-        <div class="interview-heading"><button id="interview-close" class="tool" type="button">‹ Notes</button><span>Practice → understand → revisit</span></div>
-        <div class="interview-intro"><span class="interview-eyebrow">A SMALL DAILY PRACTICE</span><h1>Interview prep</h1><p>Ten questions. Keep what you missed.</p></div>
-        <p id="interview-recovery" class="interview-warning" role="status" hidden></p>
-        <div id="interview-setup" class="interview-card">
-          <h2>What are we working on?</h2>
-          <p>Choose a topic for a fresh, shuffled round. You’ll get an explanation after each answer.</p>
-          <label for="interview-topic">Practice topic</label>
-          <select id="interview-topic"></select>
-          <div class="interview-details"><span>10 multiple-choice questions</span><span>About 5–10 minutes</span></div>
-          <button id="interview-start" class="tool interview-primary" type="button">Start a round →</button>
-          <div class="interview-save-hint"><strong>Your mistakes become your study notes.</strong><p>At the end, missed questions, your answers, and explanations are saved in a new notebook note. Download a Markdown file too, if you like.</p></div>
-          <p class="interview-bank">40 built-in Python 3 and C++17 questions, from fundamentals to intermediate.</p>
-        </div>
-        <div id="interview-round" hidden>
-          <div class="interview-round-meta"><span id="interview-round-topic"></span><span id="interview-step"></span></div>
-          <progress id="interview-progress" max="10" value="0" aria-label="Questions answered"></progress>
-          <form id="interview-form" class="interview-card">
-            <fieldset id="interview-choices"><legend id="interview-question" tabindex="-1"></legend><div id="interview-options"></div></fieldset>
-            <div id="interview-feedback" class="interview-feedback" role="status" hidden></div>
-            <button id="interview-check" class="tool interview-primary" type="submit" disabled>Check answer</button>
-            <button id="interview-next" class="tool interview-primary" type="button" hidden>Next question →</button>
-          </form>
-          <p class="interview-bank">Leave and come back any time. This round stays in this tab through a reload.</p>
-        </div>
-        <div id="interview-results" hidden>
-          <div class="interview-card interview-summary"><span class="interview-eyebrow">ROUND COMPLETE</span><h2 id="interview-score" tabindex="-1"></h2><p id="interview-result-message"></p></div>
-          <div class="interview-result-actions"><button id="interview-download" class="tool" type="button">Download mistakes .md</button><button id="interview-note" class="tool" type="button" hidden>Open saved note ↗</button><button id="interview-save-retry" class="tool" type="button" hidden>Retry save</button><button id="interview-again" class="tool interview-primary" type="button">New round →</button></div>
-          <p id="interview-save-status" role="status"></p>
-          <h2 id="interview-review-heading">Your review list</h2>
-          <div id="interview-mistakes"></div>
-        </div>
-      </div>
-    </section>
+    <section id="interview-view" class="interview" aria-label="Interview prep"></section>
     <section id="report-view" class="report" hidden aria-label="Time report">
       <div class="report-head"><h2>Time report</h2><button id="close-report" class="tool">Back to notes</button></div>
       <div class="totals">
@@ -163,7 +129,7 @@
       <span id="status" role="status">Loading…</span>
       <span class="views" role="group" aria-label="View"><button class="tool view-option" data-view="edit" aria-label="Editor only">Edit</button><button class="tool view-option" data-view="live" aria-label="Live view: edit the rendered note">Live</button><button class="tool view-option" data-view="split" aria-label="Split view">Split</button><button class="tool view-option" data-view="preview" aria-label="Preview only">Preview</button></span>
       <button id="unravel" class="tool" type="button" aria-pressed="false" title="Unravel: show every week and day">⤢</button>
-      <span id="format-group" class="format" role="group" aria-label="Insert"></span>
+      <span id="format-group" class="format" role="group" aria-label="Insert"><button id="add-image" class="tool" title="Upload an image, paste a screenshot, or drop an image into your note">Image</button></span>
       <button id="restore" class="tool" hidden>Restore</button>
       <div class="more">
         <button id="more" class="tool" type="button" aria-label="More actions" aria-haspopup="true" aria-expanded="false" aria-controls="more-menu" title="More">⋯</button>
