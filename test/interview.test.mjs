@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import worker from '../worker.js';
 import { ROUND_SIZE, INTERVIEW_TOPICS, INTERVIEW_QUESTIONS, interviewQuestion, pickQuestions, gradeRound, mistakesMarkdown } from '../public/interview-data.js';
 import { questionStudy } from '../public/interview-study.js';
+import { mockD1 } from './d1-mock.mjs';
 
 function makeRound(topic = 'mixed', missed = 2) {
   const questionIds = pickQuestions(topic);
@@ -12,18 +13,6 @@ function makeRound(topic = 'mixed', missed = 2) {
     id: crypto.randomUUID(), topic, questionIds, completedAt: '2026-10-21T12:34:56.000Z',
     answers: questionIds.map((id, i) => (interviewQuestion(id).answer + (i < missed ? 1 : 0)) % 4),
   };
-}
-function database(sqlite) {
-  return { prepare(sql) {
-    const statement = sqlite.prepare(sql);
-    let args = [];
-    return {
-      bind(...values) { args = values; return this; },
-      async first() { return statement.get(...args) ?? null; },
-      async all() { return { results: statement.all(...args) }; },
-      async run() { return { meta: { changes: Number(statement.run(...args).changes) } }; },
-    };
-  } };
 }
 
 test('interview bank has forty unique, explained Python and C++ MCQs', () => {
@@ -130,7 +119,7 @@ test('unknown answers count as unlearned and export basics without undefined ans
 test('interview API authenticates, grades, and saves retry-safe ordinary notes without overwriting edits', async () => {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
-  const env = { PASSWORD: 'interview-test-password', DB: database(sqlite) };
+  const env = { PASSWORD: 'interview-test-password', DB: mockD1(sqlite) };
   const origin = 'https://interview.test';
   const path = '/api/interview/results';
   let cookie = '';

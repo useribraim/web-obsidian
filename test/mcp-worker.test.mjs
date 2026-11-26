@@ -5,32 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import worker from '../worker.js';
-
-function database(sqlite) {
-  return {
-    prepare(sql) {
-      const statement = sqlite.prepare(sql);
-      let args = [];
-      return {
-        bind(...values) { args = values; return this; },
-        async first() { return statement.get(...args) ?? null; },
-        async all() { return { results: statement.all(...args) }; },
-        run() { return { meta: { changes: Number(statement.run(...args).changes) } }; },
-      };
-    },
-    async batch(statements) {
-      sqlite.exec('BEGIN');
-      try {
-        const results = statements.map(statement => statement.run());
-        sqlite.exec('COMMIT');
-        return results;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  };
-}
+import { mockD1 } from './d1-mock.mjs';
 
 test('MCP migration is idempotent for existing and fresh-install databases', () => {
   const migration = readFileSync(new URL('../migrations/0008_add_mcp.sql', import.meta.url), 'utf8');
@@ -54,7 +29,7 @@ test('MCP migration is idempotent for existing and fresh-install databases', () 
 test('Worker separates browser and MCP credentials and preserves concurrent note edits', async () => {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
-  const env = { DB: database(sqlite), PASSWORD: 'worker-test-password', ASSETS: { fetch: async () => new Response('<html></html>') } };
+  const env = { DB: mockD1(sqlite), PASSWORD: 'worker-test-password', ASSETS: { fetch: async () => new Response('<html></html>') } };
   const origin = 'https://worker.test';
   let cookie = '';
   const request = (path, method = 'GET', body, headers = {}) => worker.fetch(new Request(origin + path, {

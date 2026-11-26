@@ -3,15 +3,12 @@ import { mcpResponse } from './mcp.js';
 import { interviewResponse } from './interview-api.js';
 import { busResponse } from './bus-api.js';
 import { dailyResponse } from './daily-api.js';
-
-const json = (body, status = 200) => Response.json(body, {
-  status, headers: { 'Cache-Control': 'no-store' },
-});
+import { cookieValue, equalBytes, fromBase64Url, hmacBytes, json, likePattern, readBytes, readJson, sameOrigin, toBase64Url } from './http.js';
 
 const SESSION_COOKIE = 'obsidian_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours, matching tether.ibraim.ie
+const COOKIE_FLAGS = 'Path=/; HttpOnly; Secure; SameSite=Strict';
 const noteQuery = 'SELECT id, title, content, version, updated_at, deleted_at FROM notes WHERE id = ?';
-const sameOrigin = (request, url) => !request.headers.get('Origin') || request.headers.get('Origin') === url.origin;
 
 // Slow repeated failed sign-ins so the password cannot be guessed at network
 // speed. Same policy as tether.ibraim.ie: the first few attempts are free, then
@@ -25,9 +22,7 @@ const loginDelayMs = () => (loginFailures <= FREE_ATTEMPTS ? 0 : Math.min(MAX_DE
 const safeNext = (value) => (typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') ? value : '/');
 
 function loginPage({ failed = false, next = '/' } = {}) {
-  const notice = failed
-    ? '<p id="error" role="alert">That password did not match.</p>'
-    : '<div id="error" role="alert"></div>';
+  const notice = failed ? '<p id="error" role="alert">That password did not match.</p>' : '<div id="error" role="alert"></div>';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -88,48 +83,23 @@ function loginPage({ failed = false, next = '/' } = {}) {
 </html>`;
 }
 
-function cookieValue(request, name) {
-  const cookies = request.headers.get('Cookie') || '';
-  for (const part of cookies.split(';')) {
-    const [key, ...value] = part.trim().split('=');
-    if (key === name) return value.join('=');
-  }
-  return '';
-}
-
-function toBase64Url(bytes) {
-  let binary = '';
-  for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function fromBase64Url(value) {
-  const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((value.length + 3) % 4);
-  return Uint8Array.from(atob(padded), char => char.charCodeAt(0));
-}
-
-async function signature(payload, password) {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
-  return new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload)));
-}
+const htmlResponse = (body, status = 200, extra = {}) => new Response(body, {
+  status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...extra },
+});
 
 async function isAuthenticated(request, env) {
   if (!env.PASSWORD) return false;
-  const token = cookieValue(request, SESSION_COOKIE);
-  const [expires, nonce, encodedSignature] = token.split('.');
+  const [expires, nonce, encodedSignature] = cookieValue(request, SESSION_COOKIE).split('.');
   if (!expires || !nonce || !encodedSignature || Number(expires) < Math.floor(Date.now() / 1000)) return false;
   try {
-    const expected = await signature(expires + '.' + nonce, env.PASSWORD);
-    const actual = fromBase64Url(encodedSignature);
-    return actual.length === expected.length && actual.every((byte, index) => byte === expected[index]);
+    return equalBytes(fromBase64Url(encodedSignature), await hmacBytes(`${expires}.${nonce}`, env.PASSWORD));
   } catch { return false; }
 }
 
 async function sessionCookie(env) {
-  const expires = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
-  const payload = expires + '.' + crypto.randomUUID();
-  const signed = toBase64Url(await signature(payload, env.PASSWORD));
-  return `${SESSION_COOKIE}=${payload}.${signed}; Max-Age=${SESSION_TTL_SECONDS}; Path=/; HttpOnly; Secure; SameSite=Strict`;
+  const payload = `${Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS}.${crypto.randomUUID()}`;
+  const signed = toBase64Url(await hmacBytes(payload, env.PASSWORD));
+  return `${SESSION_COOKIE}=${payload}.${signed}; Max-Age=${SESSION_TTL_SECONDS}; ${COOKIE_FLAGS}`;
 }
 
 async function authResponse(request, env, url) {
@@ -139,7 +109,7 @@ async function authResponse(request, env, url) {
   }
   if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
     if (!sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
-    return new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Set-Cookie': `${SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict` } });
+    return json({ ok: true }, 200, { 'Set-Cookie': `${SESSION_COOKIE}=; Max-Age=0; ${COOKIE_FLAGS}` });
   }
   if (url.pathname === '/api/auth/login' && request.method === 'POST') {
     if (!sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
@@ -155,53 +125,29 @@ async function authResponse(request, env, url) {
     } else {
       try { password = JSON.parse(text)?.password; } catch { return json({ error: 'Invalid sign-in request.' }, 400); }
     }
-    const retry = (message) => isForm
-      ? new Response(loginPage({ failed: true, next }), { status: 401, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
-      : json({ error: message }, 401);
+    const retry = (message) => isForm ? htmlResponse(loginPage({ failed: true, next }), 401) : json({ error: message }, 401);
     if (typeof password !== 'string' || password.length === 0 || password.length > 500) {
       return isForm ? retry('Enter your password.') : json({ error: 'Enter your password.' }, 400);
     }
     const delay = loginDelayMs();
     if (delay) await sleep(delay);
-    const supplied = await signature(password, env.PASSWORD);
-    const expected = await signature(env.PASSWORD, env.PASSWORD);
-    const valid = supplied.length === expected.length && supplied.every((byte, index) => byte === expected[index]);
-    if (!valid) {
+    if (!equalBytes(await hmacBytes(password, env.PASSWORD), await hmacBytes(env.PASSWORD, env.PASSWORD))) {
       loginFailures += 1;
       return retry('Incorrect password.');
     }
     loginFailures = 0;
     const cookie = await sessionCookie(env);
-    if (isForm) {
-      return new Response(null, { status: 303, headers: { Location: next, 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
-    }
-    return new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Set-Cookie': cookie } });
+    if (isForm) return new Response(null, { status: 303, headers: { Location: next, 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
+    return json({ ok: true }, 200, { 'Set-Cookie': cookie });
   }
   return null;
-}
-
-async function parseNote(request) {
-  const text = await request.text();
-  if (text.length > 220000) return { response: json({ error: 'This note is too large.' }, 413) };
-  let data;
-  try { data = JSON.parse(text); } catch { return { response: json({ error: 'Invalid note.' }, 400) }; }
-  if (!data || typeof data.title !== 'string' || typeof data.content !== 'string' || data.title.length > 200 || data.content.length > 200000) {
-    return { response: json({ error: 'Use a title under 200 characters and a note under 200,000 characters.' }, 400) };
-  }
-  return { title: data.title.trim() || 'Untitled note', content: data.content, version: data.version };
 }
 
 // Time entries. One entry can run at a time: starting a new one stops the
 // running one first, the way a single stopwatch would. Timestamps are stored
 // as ISO strings in UTC so string order equals time order.
 const entryQuery = 'SELECT id, description, started_at, stopped_at FROM time_entries WHERE id = ?';
-// The page sends a heartbeat every few minutes while the clock runs. A laptop
-// that sleeps sends none, so an entry whose last heartbeat is older than this
-// is stopped at that heartbeat before any time request is answered.
 const HEARTBEAT_TIMEOUT_MS = 15 * 60 * 1000;
-const closeStaleEntries = (env, now) => env.DB.prepare(
-  'UPDATE time_entries SET stopped_at = seen_at WHERE stopped_at IS NULL AND seen_at IS NOT NULL AND seen_at < ?'
-).bind(new Date(Date.parse(now) - HEARTBEAT_TIMEOUT_MS).toISOString()).run();
 const isoTime = (value) => {
   if (typeof value !== 'string' || value.length > 40) return null;
   const time = Date.parse(value);
@@ -209,10 +155,9 @@ const isoTime = (value) => {
 };
 
 async function parseEntry(request) {
-  const text = await request.text();
-  if (text.length > 4096) return { response: json({ error: 'This time entry is too large.' }, 413) };
-  let data;
-  try { data = JSON.parse(text); } catch { return { response: json({ error: 'Invalid time entry.' }, 400) }; }
+  const parsed = await readJson(request, 4096, { large: 'This time entry is too large.', invalid: 'Invalid time entry.' });
+  if (parsed.error) return { response: parsed.error };
+  const data = parsed.value;
   if (!data || typeof data.description !== 'string' || data.description.length > 200) {
     return { response: json({ error: 'Use a description under 200 characters.' }, 400) };
   }
@@ -223,7 +168,9 @@ async function timeResponse(request, env, url) {
   if (!url.pathname.startsWith('/api/time')) return null;
   if (request.method !== 'GET' && !sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
   const now = new Date().toISOString();
-  await closeStaleEntries(env, now);
+  // Stop any running entry whose heartbeat stopped (e.g. laptop slept).
+  await env.DB.prepare('UPDATE time_entries SET stopped_at = seen_at WHERE stopped_at IS NULL AND seen_at IS NOT NULL AND seen_at < ?')
+    .bind(new Date(Date.parse(now) - HEARTBEAT_TIMEOUT_MS).toISOString()).run();
 
   if (url.pathname === '/api/time' && request.method === 'GET') {
     const since = isoTime(url.searchParams.get('since') || '1970-01-01T00:00:00.000Z');
@@ -247,47 +194,37 @@ async function timeResponse(request, env, url) {
 
   const match = url.pathname.match(/^\/api\/time\/([a-f0-9-]{36})(\/stop|\/heartbeat)?$/);
   if (!match) return json({ error: 'Not found.' }, 404);
-  const id = match[1];
-  const stop = match[2] === '/stop';
+  const [, id, action] = match;
+  const getEntry = () => env.DB.prepare(entryQuery).bind(id).first();
 
-  if (request.method === 'POST' && match[2] === '/heartbeat') {
-    await env.DB.prepare('UPDATE time_entries SET seen_at = ? WHERE id = ? AND stopped_at IS NULL').bind(now, id).run();
-    const entry = await env.DB.prepare(entryQuery).bind(id).first();
+  if (request.method === 'POST' && (action === '/heartbeat' || action === '/stop')) {
+    const column = action === '/stop' ? 'stopped_at' : 'seen_at';
+    await env.DB.prepare(`UPDATE time_entries SET ${column} = ? WHERE id = ? AND stopped_at IS NULL`).bind(now, id).run();
+    const entry = await getEntry();
     return entry ? json(entry) : json({ error: 'Time entry not found.' }, 404);
   }
 
-  if (request.method === 'POST' && stop) {
-    const result = await env.DB.prepare('UPDATE time_entries SET stopped_at = ? WHERE id = ? AND stopped_at IS NULL').bind(now, id).run();
-    if (!result.meta.changes) {
-      const existing = await env.DB.prepare(entryQuery).bind(id).first();
-      return existing ? json(existing) : json({ error: 'Time entry not found.' }, 404);
-    }
-    return json(await env.DB.prepare(entryQuery).bind(id).first());
-  }
-
-  if (request.method === 'PUT' && !stop) {
+  if (request.method === 'PUT' && !action) {
     const data = await parseEntry(request);
     if (data.response) return data.response;
+    let result;
     if (data.started_at === undefined && data.stopped_at === undefined) {
-      const result = await env.DB.prepare('UPDATE time_entries SET description = ? WHERE id = ?').bind(data.description, id).run();
-      if (!result.meta.changes) return json({ error: 'Time entry not found.' }, 404);
-      return json(await env.DB.prepare(entryQuery).bind(id).first());
+      result = await env.DB.prepare('UPDATE time_entries SET description = ? WHERE id = ?').bind(data.description, id).run();
+    } else {
+      const startedAt = isoTime(data.started_at);
+      const stoppedAt = isoTime(data.stopped_at);
+      if (!startedAt || !stoppedAt) return json({ error: 'Give the entry a valid start and stop time.' }, 400);
+      if (stoppedAt < startedAt) return json({ error: 'The stop time must come after the start time.' }, 400);
+      if (stoppedAt > now) return json({ error: 'The stop time cannot be in the future.' }, 400);
+      result = await env.DB.prepare('UPDATE time_entries SET description = ?, started_at = ?, stopped_at = ? WHERE id = ?')
+        .bind(data.description, startedAt, stoppedAt, id).run();
     }
-    const startedAt = isoTime(data.started_at);
-    const stoppedAt = isoTime(data.stopped_at);
-    if (!startedAt || !stoppedAt) return json({ error: 'Give the entry a valid start and stop time.' }, 400);
-    if (stoppedAt < startedAt) return json({ error: 'The stop time must come after the start time.' }, 400);
-    if (stoppedAt > now) return json({ error: 'The stop time cannot be in the future.' }, 400);
-    const result = await env.DB.prepare('UPDATE time_entries SET description = ?, started_at = ?, stopped_at = ? WHERE id = ?')
-      .bind(data.description, startedAt, stoppedAt, id).run();
-    if (!result.meta.changes) return json({ error: 'Time entry not found.' }, 404);
-    return json(await env.DB.prepare(entryQuery).bind(id).first());
+    return result.meta.changes ? json(await getEntry()) : json({ error: 'Time entry not found.' }, 404);
   }
 
-  if (request.method === 'DELETE' && !stop) {
+  if (request.method === 'DELETE' && !action) {
     const result = await env.DB.prepare('DELETE FROM time_entries WHERE id = ?').bind(id).run();
-    if (!result.meta.changes) return json({ error: 'Time entry not found.' }, 404);
-    return json({ ok: true });
+    return result.meta.changes ? json({ ok: true }) : json({ error: 'Time entry not found.' }, 404);
   }
 
   return json({ error: 'Not found.' }, 404);
@@ -295,7 +232,7 @@ async function timeResponse(request, env, url) {
 
 const IMAGE_LIMIT = 1_500_000;
 function imageType(bytes) {
-  const starts = signature => signature.every((value, index) => bytes[index] === value);
+  const starts = (sig) => sig.every((value, index) => bytes[index] === value);
   if (starts([137, 80, 78, 71, 13, 10, 26, 10])) return 'image/png';
   if (starts([255, 216, 255])) return 'image/jpeg';
   const text = new TextDecoder().decode(bytes.slice(0, 12));
@@ -303,27 +240,13 @@ function imageType(bytes) {
   if (text.startsWith('RIFF') && text.slice(8, 12) === 'WEBP') return 'image/webp';
   return null;
 }
+
 async function imageResponse(request, env, url) {
   if (url.pathname === '/api/images' && request.method === 'POST') {
     if (!sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
-    if (Number(request.headers.get('Content-Length')) > IMAGE_LIMIT) return json({ error: 'Image is too large. Please use a smaller image.' }, 413);
     if (!request.body) return json({ error: 'Choose an image to upload.' }, 400);
-    const reader = request.body.getReader();
-    const chunks = [];
-    let length = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.byteLength;
-      if (length > IMAGE_LIMIT) {
-        await reader.cancel();
-        return json({ error: 'Image is too large. Please use a smaller image.' }, 413);
-      }
-      chunks.push(value);
-    }
-    const bytes = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    const bytes = await readBytes(request, IMAGE_LIMIT);
+    if (bytes === null) return json({ error: 'Image is too large. Please use a smaller image.' }, 413);
     const type = imageType(bytes);
     if (!type) return json({ error: 'Use a PNG, JPEG, WebP or GIF image.' }, 415);
     const id = crypto.randomUUID();
@@ -341,30 +264,33 @@ async function imageResponse(request, env, url) {
   return null;
 }
 
-// Books. The file lives in R2 and is streamed in and out, so a large book
-// never sits in memory or in a D1 row. D1 keeps the title, the size, and the
-// reading position. A Worker on the free plan accepts a request body of up to
-// 100 MB, so the limit stays a little below that.
+// Shared R2 upload validation for books (95 MB) and files (1 MB).
+async function putUpload(request, env, prefix, limit, limitLabel) {
+  const length = Number(request.headers.get('Content-Length'));
+  if (!Number.isInteger(length) || length <= 0) return { error: json({ error: 'Choose a file to upload.' }, 411) };
+  if (length > limit) return { error: json({ error: `This file is too large. The limit is ${limitLabel}.` }, 413) };
+  if (!request.body) return { error: json({ error: 'Choose a file to upload.' }, 400) };
+  const id = crypto.randomUUID();
+  const key = prefix + id;
+  const stored = await env.BOOKS.put(key, request.body);
+  if (stored.size > limit) {
+    await env.BOOKS.delete(key);
+    return { error: json({ error: `This file is too large. The limit is ${limitLabel}.` }, 413) };
+  }
+  return { id, key, stored };
+}
+
+// Books live in R2 and stream in/out; D1 keeps title, size, and reading position.
 const BOOK_LIMIT = 95_000_000;
 const BOOK_TYPES = { pdf: 'application/pdf', epub: 'application/epub+zip' };
 const bookQuery = 'SELECT id, title, format, size, position, progress, created_at, read_at FROM books WHERE id = ?';
-// Judge the format from the first bytes, not from the file name. An EPUB is a
-// ZIP whose first entry is a file named "mimetype" that holds its own type.
 function bookFormat(bytes) {
   const text = new TextDecoder('latin1').decode(bytes);
   if (text.includes('%PDF-')) return 'pdf';
   if (text.startsWith('PK\x03\x04') && text.slice(30, 100).includes('mimetypeapplication/epub+zip')) return 'epub';
   return null;
 }
-// Library downloads often name a file "Title -- Author -- Publisher -- ISBN -- hash".
-// Keep the text before the first " -- ", which is the title.
 const bookTitle = (name) => (typeof name === 'string' ? name : '').replace(/\.(pdf|epub)$/i, '').split(' -- ')[0].trim().slice(0, 200) || 'Untitled book';
-
-async function parseBookJson(request, limit) {
-  const text = await request.text();
-  if (text.length > limit) return null;
-  try { return JSON.parse(text); } catch { return null; }
-}
 
 async function bookFileResponse(request, env, book) {
   const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('Range') || '');
@@ -383,14 +309,11 @@ async function bookFileResponse(request, env, book) {
   const object = await env.BOOKS.get('books/' + book.id, partial ? { range: { offset: start, length: end - start + 1 } } : undefined);
   if (!object) return json({ error: 'The book file is missing.' }, 404);
   const headers = {
-    'Content-Type': BOOK_TYPES[book.format],
-    'Content-Length': String(end - start + 1),
-    'Accept-Ranges': 'bytes',
-    'Cache-Control': 'private, max-age=86400',
-    'ETag': object.httpEtag,
-    'X-Content-Type-Options': 'nosniff',
+    'Content-Type': BOOK_TYPES[book.format], 'Content-Length': String(end - start + 1),
+    'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=86400',
+    'ETag': object.httpEtag, 'X-Content-Type-Options': 'nosniff',
+    ...(partial ? { 'Content-Range': `bytes ${start}-${end}/${book.size}` } : {}),
   };
-  if (partial) headers['Content-Range'] = `bytes ${start}-${end}/${book.size}`;
   return new Response(request.method === 'HEAD' ? null : object.body, { status: partial ? 206 : 200, headers });
 }
 
@@ -406,21 +329,15 @@ async function bookResponse(request, env, url) {
   }
 
   if (url.pathname === '/api/books' && request.method === 'POST') {
-    const length = Number(request.headers.get('Content-Length'));
-    if (!Number.isInteger(length) || length <= 0) return json({ error: 'Choose a file to upload.' }, 411);
-    if (length > BOOK_LIMIT) return json({ error: 'This file is too large. The limit is 95 MB.' }, 413);
-    if (!request.body) return json({ error: 'Choose a file to upload.' }, 400);
-    const id = crypto.randomUUID();
-    const key = 'books/' + id;
-    const stored = await env.BOOKS.put(key, request.body);
+    const upload = await putUpload(request, env, 'books/', BOOK_LIMIT, '95 MB');
+    if (upload.error) return upload.error;
+    const { id, key, stored } = upload;
     const head = await env.BOOKS.get(key, { range: { offset: 0, length: 1024 } });
     const format = head ? bookFormat(new Uint8Array(await head.arrayBuffer())) : null;
-    if (!format || stored.size > BOOK_LIMIT) {
+    if (!format) {
       await env.BOOKS.delete(key);
-      return json({ error: format ? 'This file is too large. The limit is 95 MB.' : 'Use a PDF or an EPUB file.' }, format ? 413 : 415);
+      return json({ error: 'Use a PDF or an EPUB file.' }, 415);
     }
-    // R2 computes an MD5 checksum on upload. The same size and the same checksum
-    // mean the same file, so the copy is dropped and the book already stored is named.
     const { results: sameSize } = await env.DB.prepare('SELECT id FROM books WHERE size = ?').bind(stored.size).all();
     for (const other of sameSize) {
       const existing = await env.BOOKS.head('books/' + other.id);
@@ -433,10 +350,7 @@ async function bookResponse(request, env, url) {
     try {
       await env.DB.prepare('INSERT INTO books (id, title, format, size) VALUES (?, ?, ?, ?)')
         .bind(id, bookTitle(url.searchParams.get('name')), format, stored.size).run();
-    } catch (error) {
-      await env.BOOKS.delete(key);
-      throw error;
-    }
+    } catch (error) { await env.BOOKS.delete(key); throw error; }
     return json(await env.DB.prepare(bookQuery).bind(id).first(), 201);
   }
 
@@ -449,25 +363,23 @@ async function bookResponse(request, env, url) {
   if (action === '/file' && (request.method === 'GET' || request.method === 'HEAD')) return bookFileResponse(request, env, book);
 
   if (action === '/position' && request.method === 'PUT') {
-    const data = await parseBookJson(request, 2048);
+    const data = (await readJson(request, 2048)).value;
     if (!data || typeof data.position !== 'string' || data.position.length > 1000 || typeof data.progress !== 'number' || !Number.isFinite(data.progress)) {
       return json({ error: 'Invalid reading position.' }, 400);
     }
-    const progress = Math.min(1, Math.max(0, data.progress));
     await env.DB.prepare("UPDATE books SET position = ?, progress = ?, read_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
-      .bind(data.position, progress, id).run();
+      .bind(data.position, Math.min(1, Math.max(0, data.progress)), id).run();
     return json(await env.DB.prepare(bookQuery).bind(id).first());
   }
 
   if (!action && request.method === 'PUT') {
-    const data = await parseBookJson(request, 2048);
+    const data = (await readJson(request, 2048)).value;
     if (!data || typeof data.title !== 'string' || data.title.length > 200) return json({ error: 'Use a title under 200 characters.' }, 400);
     await env.DB.prepare('UPDATE books SET title = ? WHERE id = ?').bind(data.title.trim() || 'Untitled book', id).run();
     return json(await env.DB.prepare(bookQuery).bind(id).first());
   }
 
   if (!action && request.method === 'DELETE') {
-    // Delete the file first. If that fails, the row stays and the request can be repeated.
     await env.BOOKS.delete('books/' + id);
     await env.DB.prepare('DELETE FROM books WHERE id = ?').bind(id).run();
     return json({ ok: true });
@@ -476,23 +388,10 @@ async function bookResponse(request, env, url) {
   return json({ error: 'Not found.' }, 404);
 }
 
-// File exchange. A file is kept as it was sent, in R2, and D1 keeps its name and
-// size. Any type is accepted, so every download is sent as an attachment with a
-// neutral type: a file that is HTML or a script is saved, never run on this site.
+// File exchange: stored in R2 under files/, always downloaded as a neutral attachment.
 const FILE_LIMIT = 1_000_000;
 const fileQuery = 'SELECT id, name, size, created_at FROM files WHERE id = ?';
-// A name keeps no path and no control characters, and fits in 200 characters.
 const fileName = (name) => (typeof name === 'string' ? name : '').replace(/[\\/\u0000-\u001f\u007f]/g, '_').trim().slice(0, 200) || 'file';
-function downloadHeaders(file) {
-  const fallback = file.name.replace(/[^\x20-\x7e]|["\\]/g, '_');
-  return {
-    'Content-Type': 'application/octet-stream',
-    'Content-Length': String(file.size),
-    'Content-Disposition': `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-  };
-}
 
 async function fileResponse(request, env, url) {
   if (!url.pathname.startsWith('/api/files')) return null;
@@ -504,23 +403,12 @@ async function fileResponse(request, env, url) {
   }
 
   if (url.pathname === '/api/files' && request.method === 'POST') {
-    const length = Number(request.headers.get('Content-Length'));
-    if (!Number.isInteger(length) || length <= 0) return json({ error: 'Choose a file to upload.' }, 411);
-    if (length > FILE_LIMIT) return json({ error: 'This file is too large. The limit is 1 MB.' }, 413);
-    if (!request.body) return json({ error: 'Choose a file to upload.' }, 400);
-    const id = crypto.randomUUID();
-    const key = 'files/' + id;
-    const stored = await env.BOOKS.put(key, request.body);
-    if (stored.size > FILE_LIMIT) {
-      await env.BOOKS.delete(key);
-      return json({ error: 'This file is too large. The limit is 1 MB.' }, 413);
-    }
+    const upload = await putUpload(request, env, 'files/', FILE_LIMIT, '1 MB');
+    if (upload.error) return upload.error;
+    const { id, key, stored } = upload;
     try {
       await env.DB.prepare('INSERT INTO files (id, name, size) VALUES (?, ?, ?)').bind(id, fileName(url.searchParams.get('name')), stored.size).run();
-    } catch (error) {
-      await env.BOOKS.delete(key);
-      throw error;
-    }
+    } catch (error) { await env.BOOKS.delete(key); throw error; }
     return json(await env.DB.prepare(fileQuery).bind(id).first(), 201);
   }
 
@@ -532,16 +420,105 @@ async function fileResponse(request, env, url) {
   if (request.method === 'GET' || request.method === 'HEAD') {
     const object = await env.BOOKS.get('files/' + file.id);
     if (!object) return json({ error: 'The file is missing.' }, 404);
-    return new Response(request.method === 'HEAD' ? null : object.body, { headers: downloadHeaders(file) });
+    const fallback = file.name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+    return new Response(request.method === 'HEAD' ? null : object.body, {
+      headers: {
+        'Content-Type': 'application/octet-stream', 'Content-Length': String(file.size),
+        'Content-Disposition': `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      },
+    });
   }
   if (request.method === 'DELETE') {
-    // Delete the stored file first. If that fails, the row stays and the request can be repeated.
     await env.BOOKS.delete('files/' + file.id);
     await env.DB.prepare('DELETE FROM files WHERE id = ?').bind(file.id).run();
     return json({ ok: true });
   }
   return json({ error: 'Not found.' }, 404);
 }
+
+async function parseNote(request) {
+  const parsed = await readJson(request, 220000, { large: 'This note is too large.', invalid: 'Invalid note.' });
+  if (parsed.error) return { response: parsed.error };
+  const data = parsed.value;
+  if (!data || typeof data.title !== 'string' || typeof data.content !== 'string' || data.title.length > 200 || data.content.length > 200000) {
+    return { response: json({ error: 'Use a title under 200 characters and a note under 200,000 characters.' }, 400) };
+  }
+  return { title: data.title.trim() || 'Untitled note', content: data.content, version: data.version };
+}
+
+async function noteResponse(request, env, url) {
+  if (!url.pathname.startsWith('/api/notes')) return null;
+  if (request.method !== 'GET' && !sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
+
+  if (url.pathname === '/api/notes' && request.method === 'GET') {
+    const trash = url.searchParams.get('trash') === '1';
+    const term = (url.searchParams.get('q') || '').trim().slice(0, 100);
+    if (term && !trash) {
+      const { results } = await env.DB.prepare(
+        "SELECT id, title, updated_at, deleted_at FROM notes WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\') ORDER BY updated_at DESC LIMIT 50"
+      ).bind(likePattern(term)).all();
+      return json(results);
+    }
+    const { results } = await env.DB.prepare(trash
+      ? 'SELECT id, title, updated_at, deleted_at FROM notes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC'
+      : 'SELECT id, title, updated_at, deleted_at FROM notes WHERE deleted_at IS NULL ORDER BY updated_at DESC'
+    ).all();
+    return json(results);
+  }
+
+  if (url.pathname === '/api/notes' && request.method === 'POST') {
+    const data = await parseNote(request);
+    if (data.response) return data.response;
+    const newId = crypto.randomUUID();
+    await env.DB.prepare('INSERT INTO notes (id, title, content) VALUES (?, ?, ?)').bind(newId, data.title, data.content).run();
+    return json(await env.DB.prepare(noteQuery).bind(newId).first(), 201);
+  }
+
+  const match = url.pathname.match(/^\/api\/notes\/([a-f0-9-]{36})(\/restore)?$/);
+  if (!match) return json({ error: 'Not found.' }, 404);
+  const [, id, restore] = match;
+
+  if (request.method === 'GET' && !restore) {
+    const note = await env.DB.prepare(noteQuery).bind(id).first();
+    return note ? json(note) : json({ error: 'Note not found.' }, 404);
+  }
+  if (request.method === 'PUT' && !restore) {
+    const data = await parseNote(request);
+    if (data.response) return data.response;
+    if (!Number.isInteger(data.version)) return json({ error: 'Missing note version.' }, 400);
+    const result = await env.DB.prepare(
+      "UPDATE notes SET title = ?, content = ?, version = version + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND version = ? AND deleted_at IS NULL"
+    ).bind(data.title, data.content, id, data.version).run();
+    if (!result.meta.changes) {
+      const existing = await env.DB.prepare('SELECT deleted_at FROM notes WHERE id = ?').bind(id).first();
+      if (!existing) return json({ error: 'Note not found.' }, 404);
+      if (existing.deleted_at) return json({ error: 'This note was moved to trash.' }, 410);
+      return json({ error: 'Someone else changed this note. Copy your text, then reopen the note to see the latest version.' }, 409);
+    }
+    return json(await env.DB.prepare(noteQuery).bind(id).first());
+  }
+  if (request.method === 'POST' && restore) {
+    const existing = await env.DB.prepare('SELECT id, deleted_at FROM notes WHERE id = ?').bind(id).first();
+    if (!existing) return json({ error: 'Note not found.' }, 404);
+    if (existing.deleted_at) await env.DB.prepare('UPDATE notes SET deleted_at = NULL WHERE id = ?').bind(id).run();
+    return json(await env.DB.prepare(noteQuery).bind(id).first());
+  }
+  if (request.method === 'DELETE' && !restore) {
+    const existing = await env.DB.prepare('SELECT id, deleted_at FROM notes WHERE id = ?').bind(id).first();
+    if (!existing) return json({ error: 'Note not found.' }, 404);
+    if (url.searchParams.get('forever') === '1') {
+      if (!existing.deleted_at) return json({ error: 'Move the note to trash before deleting it forever.' }, 409);
+      await env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    if (!existing.deleted_at) await env.DB.prepare("UPDATE notes SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").bind(id).run();
+    return json(await env.DB.prepare(noteQuery).bind(id).first());
+  }
+  return json({ error: 'Not found.' }, 404);
+}
+
+const API_HANDLERS = [interviewResponse, busResponse, dailyResponse, imageResponse, timeResponse, bookResponse, fileResponse, noteResponse];
 
 export default {
   async fetch(request, env) {
@@ -552,43 +529,29 @@ export default {
       if (url.pathname === '/mcp') {
         const principal = await authenticateMcp(request, env);
         if (!principal) {
-          return new Response(JSON.stringify({ error: 'A notebook MCP access token is required.' }), {
-            status: 401,
-            headers: {
-              'Content-Type': 'application/json',
-              'Cache-Control': 'no-store',
-              'WWW-Authenticate': `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource/mcp"`,
-            },
+          return json({ error: 'A notebook MCP access token is required.' }, 401, {
+            'WWW-Authenticate': `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource/mcp"`,
           });
         }
         return await mcpResponse(request, env, principal);
       }
       const authenticated = await isAuthenticated(request, env);
       if (url.pathname === '/oauth/authorize' && request.method === 'GET' && !authenticated) {
-        return new Response(loginPage({ next: url.pathname + url.search }), {
-          headers: {
-            'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': 'no-store',
-            'X-Frame-Options': 'DENY',
-            'Content-Security-Policy': "frame-ancestors 'none'",
-          },
+        return htmlResponse(loginPage({ next: url.pathname + url.search }), 200, {
+          'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'",
         });
       }
       if (url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/.well-known/') || url.pathname.startsWith('/api/agent-connections')) {
-        const response = await mcpAuthResponse(request, env, { authenticated });
-        if (response) return response;
-        return json({ error: 'Not found.' }, 404);
+        return (await mcpAuthResponse(request, env, { authenticated })) || json({ error: 'Not found.' }, 404);
       }
       if (!authenticated) {
-        if (!url.pathname.startsWith('/api/')) {
-          return new Response(loginPage({ next: url.pathname + url.search }), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
-        }
-        return json({ error: 'Sign in required.' }, 401);
+        return url.pathname.startsWith('/api/')
+          ? json({ error: 'Sign in required.' }, 401)
+          : htmlResponse(loginPage({ next: url.pathname + url.search }));
       }
       if (!url.pathname.startsWith('/api/')) {
         if (url.hostname === 'prep.ibraim.ie' && url.pathname === '/') {
-          const assetUrl = new URL('/prep.html', url);
-          return env.ASSETS.fetch(new Request(assetUrl, request));
+          return env.ASSETS.fetch(new Request(new URL('/prep.html', url), request));
         }
         const response = await env.ASSETS.fetch(request);
         if (url.pathname !== '/agents' && url.pathname !== '/agents.html') return response;
@@ -598,93 +561,10 @@ export default {
         headers.set('Content-Security-Policy', "default-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
         return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
       }
-      const interview = await interviewResponse(request, env, url);
-      if (interview) return interview;
-      const buses = await busResponse(request, env, url);
-      if (buses) return buses;
-      const daily = await dailyResponse(request, env, url);
-      if (daily) return daily;
-      const image = await imageResponse(request, env, url);
-      if (image) return image;
-      const time = await timeResponse(request, env, url);
-      if (time) return time;
-      const books = await bookResponse(request, env, url);
-      if (books) return books;
-      const files = await fileResponse(request, env, url);
-      if (files) return files;
-      if (url.pathname === '/api/notes' && request.method === 'GET') {
-        const trash = url.searchParams.get('trash') === '1';
-        const term = (url.searchParams.get('q') || '').trim().slice(0, 100);
-        if (term && !trash) {
-          // The % and _ the person typed are plain letters here, not wildcards.
-          const like = '%' + term.replace(/[\\%_]/g, '\\$&') + '%';
-          const found = await env.DB.prepare(
-            "SELECT id, title, updated_at, deleted_at FROM notes WHERE deleted_at IS NULL AND (title LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\') ORDER BY updated_at DESC LIMIT 50"
-          ).bind(like).all();
-          return json(found.results);
-        }
-        const { results } = await env.DB.prepare(
-          trash
-            ? 'SELECT id, title, updated_at, deleted_at FROM notes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC'
-            : 'SELECT id, title, updated_at, deleted_at FROM notes WHERE deleted_at IS NULL ORDER BY updated_at DESC'
-        ).all();
-        return json(results);
+      for (const handle of API_HANDLERS) {
+        const response = await handle(request, env, url);
+        if (response) return response;
       }
-
-      const match = url.pathname.match(/^\/api\/notes\/([a-f0-9-]{36})(\/restore)?$/);
-      const id = match?.[1];
-      const restore = match?.[2] === '/restore';
-
-      if (match && request.method === 'GET') {
-        const note = await env.DB.prepare(noteQuery).bind(id).first();
-        return note ? json(note) : json({ error: 'Note not found.' }, 404);
-      }
-
-      if (request.method === 'POST' && url.pathname === '/api/notes') {
-        if (!sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
-        const data = await parseNote(request);
-        if (data.response) return data.response;
-        const newId = crypto.randomUUID();
-        await env.DB.prepare('INSERT INTO notes (id, title, content) VALUES (?, ?, ?)').bind(newId, data.title, data.content).run();
-        return json(await env.DB.prepare(noteQuery).bind(newId).first(), 201);
-      }
-
-      if (request.method === 'PUT' && match && !restore) {
-        if (!sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
-        const data = await parseNote(request);
-        if (data.response) return data.response;
-        if (!Number.isInteger(data.version)) return json({ error: 'Missing note version.' }, 400);
-        const result = await env.DB.prepare("UPDATE notes SET title = ?, content = ?, version = version + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND version = ? AND deleted_at IS NULL").bind(data.title, data.content, id, data.version).run();
-        if (!result.meta.changes) {
-          const existing = await env.DB.prepare('SELECT deleted_at FROM notes WHERE id = ?').bind(id).first();
-          if (!existing) return json({ error: 'Note not found.' }, 404);
-          if (existing.deleted_at) return json({ error: 'This note was moved to trash.' }, 410);
-          return json({ error: 'Someone else changed this note. Copy your text, then reopen the note to see the latest version.' }, 409);
-        }
-        return json(await env.DB.prepare(noteQuery).bind(id).first());
-      }
-
-      if (request.method === 'POST' && match && restore) {
-        if (!sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
-        const existing = await env.DB.prepare('SELECT id, deleted_at FROM notes WHERE id = ?').bind(id).first();
-        if (!existing) return json({ error: 'Note not found.' }, 404);
-        if (existing.deleted_at) await env.DB.prepare('UPDATE notes SET deleted_at = NULL WHERE id = ?').bind(id).run();
-        return json(await env.DB.prepare(noteQuery).bind(id).first());
-      }
-
-      if (request.method === 'DELETE' && match && !restore) {
-        if (!sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
-        const existing = await env.DB.prepare('SELECT id, deleted_at FROM notes WHERE id = ?').bind(id).first();
-        if (!existing) return json({ error: 'Note not found.' }, 404);
-        if (url.searchParams.get('forever') === '1') {
-          if (!existing.deleted_at) return json({ error: 'Move the note to trash before deleting it forever.' }, 409);
-          await env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run();
-          return json({ ok: true });
-        }
-        if (!existing.deleted_at) await env.DB.prepare("UPDATE notes SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").bind(id).run();
-        return json(await env.DB.prepare(noteQuery).bind(id).first());
-      }
-
       return json({ error: 'Not found.' }, 404);
     } catch (error) {
       console.error(error);

@@ -1,16 +1,15 @@
 import { gradeRound, mistakesMarkdown, interviewTopic } from './public/interview-data.js';
+import { json, readJson, sameOrigin } from './http.js';
 
-const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 export async function interviewResponse(request, env, url) {
   if (url.pathname !== '/api/interview/results') return null;
   if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
-  if (request.headers.get('Origin') && request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid origin.' }, 403);
-  const text = await request.text();
-  if (text.length > 8192) return json({ error: 'This round is too large.' }, 413);
-  let round;
+  if (!sameOrigin(request, url)) return json({ error: 'Invalid origin.' }, 403);
+  const parsed = await readJson(request, 8192, { large: 'This round is too large.', invalid: 'Invalid round. Complete ten questions and try again.' });
+  if (parsed.error) return parsed.error;
+  const round = parsed.value;
   let result;
   try {
-    round = JSON.parse(text);
     if (!round || typeof round.id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(round.id)
       || typeof round.completedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(round.completedAt)
       || !Number.isFinite(Date.parse(round.completedAt)) || new Date(round.completedAt).toISOString() !== round.completedAt) {

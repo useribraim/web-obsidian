@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { tokenizeLine, tokenizeDocument, tokenizeInline, retokenize, revealedMarks } =
+const { tokenizeLine, tokenizeDocument, tokenizeInline, retokenize, revealedMarks, subtaskLines, setTaskDone } =
   createRequire(import.meta.url)('../public/tokenizer.js').NoteTokenizer;
 
 const cases = [];
@@ -27,6 +27,40 @@ test('task boxes', () => {
   assert.equal(tokenizeLine('  * [x] done').done, true);
   assert.equal(tokenizeLine('- [ ]').type, 'task');
   assert.equal(tokenizeLine('- [link](x)').type, 'list');
+});
+
+test('a subtask is an indented task or a "> " task', () => {
+  assert.equal(tokenizeLine('- [ ] parent').secondary, false);
+  assert.equal(tokenizeLine('  - [ ] child').secondary, true);
+  assert.equal(tokenizeLine('\t- [ ] child').secondary, true);
+  assert.equal(tokenizeLine('- [ ] > child').secondary, true);
+  assert.equal(tokenizeLine('- [ ] >').secondary, true);
+  assert.equal(tokenizeLine('- [ ] >5 items').secondary, false);
+});
+
+test('subtask lines of a parent', () => {
+  const nested = ['- [ ] parent', '  - [ ] child', '    - [x] grandchild', '  - plain item', '  - [ ] second child', '- [ ] next parent', '  - [ ] not mine'];
+  assert.deepEqual(subtaskLines(nested, 0), [1, 2, 4]);
+  assert.deepEqual(subtaskLines(nested, 1), [2]);
+  assert.deepEqual(subtaskLines(nested, 4), []);
+  assert.deepEqual(subtaskLines(nested, 3), []);
+
+  const shorthand = ['- [ ] parent', '', 'a paragraph', '- [ ] > one', '- [ ] > two', '', '- [ ] next parent', '- [ ] > three'];
+  assert.deepEqual(subtaskLines(shorthand, 0), [3, 4]);
+  assert.deepEqual(subtaskLines(shorthand, 3), []);
+
+  assert.deepEqual(subtaskLines(['- [ ] parent', '  - [ ] child', '# heading', '  - [ ] below'], 0), [1]);
+  assert.deepEqual(subtaskLines(['- [ ] parent', '  - [ ] child', '---', '  - [ ] below'], 0), [1]);
+  assert.deepEqual(subtaskLines(['- [ ] parent', '```', '  - [ ] code', '```', '  - [ ] child'], 0), [4]);
+  assert.deepEqual(subtaskLines(['- [ ] parent', '- plain item', '  - [ ] below'], 0), []);
+  assert.deepEqual(subtaskLines(['> - [ ] quoted', '  - [ ] below'], 0), []);
+});
+
+test('set a task to done or open', () => {
+  assert.equal(setTaskDone('  - [ ] child', true), '  - [x] child');
+  assert.equal(setTaskDone('  - [x] child', false), '  - [ ] child');
+  assert.equal(setTaskDone('- [X] kept as written', true), '- [X] kept as written');
+  assert.equal(setTaskDone('- plain item', true), '- plain item');
 });
 
 test('lists keep indent and order', () => {

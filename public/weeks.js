@@ -1,39 +1,29 @@
 // Dates in day headings, and the weeks and months they fall in. Pure functions,
-// so a Node script can test them without a browser.
-//
-// A heading starts with a date: "9/28", "28/9", "01/10", "9.28", "9/28/2026" or
-// "2026-10-01". The note is written from top to bottom, so each heading is read
-// against the one before it. That settles the cases a date alone cannot:
-// "01/10" after "9/30" is the 1st of October, not the 10th of January.
+// so a Node script can test them without a browser. Each heading is read against
+// the one before it so ambiguous dates like "01/10" after "9/30" resolve cleanly.
 (function (root) {
   const DAY = 86400000;
-  // Month first is the habit of the notes this was made for. Day first wins only
-  // when it fits the earlier heading by more than this many days better.
   const DAY_FIRST_PENALTY = 20;
-  // A note is written forward in time, so a date before the previous heading is
-  // less likely than one after it. The first heading is measured against today,
-  // and a note seldom starts in the future, so "9/11" is September, not 9 November.
   const BACKWARD_PENALTY = 30;
   const FUTURE_PENALTY = 30;
-  // "3 oct 2026", "Oct 3", "10 October", "Mon 5th Oct". The whole word must be a month,
-  // so "5 minutes" is not a date. Russian months count too, in Cyrillic and in Latin
-  // letters: "31 октября", "31 oktabrya", "31 oktyabrya".
-  const MONTHS = { jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3, may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11 };
-  const RUSSIAN_MONTHS = [
-    ['январь', 'января', 'yanvar', 'yanvarya', 'janvar', 'janvarya'],
-    ['февраль', 'февраля', 'fevral', 'fevralya', 'fevrala'],
-    ['март', 'марта', 'mart', 'marta'],
-    ['апрель', 'апреля', 'aprel', 'aprelya', 'aprela'],
-    ['май', 'мая', 'maya', 'maja'],
-    ['июнь', 'июня', 'iyun', 'iyunya', 'iyuna', 'iyunia'],
-    ['июль', 'июля', 'iyul', 'iyulya', 'iyula', 'iyulia'],
-    ['август', 'августа', 'avgust', 'avgusta'],
-    ['сентябрь', 'сентября', 'sentyabr', 'sentyabrya', 'sentabr', 'sentabrya'],
-    ['октябрь', 'октября', 'oktyabr', 'oktyabrya', 'oktabr', 'oktabrya'],
-    ['ноябрь', 'ноября', 'noyabr', 'noyabrya', 'noabr', 'noabrya'],
-    ['декабрь', 'декабря', 'dekabr', 'dekabrya', 'dekabra'],
-  ];
-  RUSSIAN_MONTHS.forEach((names, month) => names.forEach(name => { MONTHS[name] = month; }));
+  const DAYS_SHOWN = 1;
+
+  const MONTHS = {};
+  [
+    ['jan', 'january', 'январь', 'января', 'yanvar', 'yanvarya', 'janvar', 'janvarya'],
+    ['feb', 'february', 'февраль', 'февраля', 'fevral', 'fevralya', 'fevrala'],
+    ['mar', 'march', 'март', 'марта', 'mart', 'marta'],
+    ['apr', 'april', 'апрель', 'апреля', 'aprel', 'aprelya', 'aprela'],
+    ['may', 'май', 'мая', 'maya', 'maja'],
+    ['jun', 'june', 'июнь', 'июня', 'iyun', 'iyunya', 'iyuna', 'iyunia'],
+    ['jul', 'july', 'июль', 'июля', 'iyul', 'iyulya', 'iyula', 'iyulia'],
+    ['aug', 'august', 'август', 'августа', 'avgust', 'avgusta'],
+    ['sep', 'sept', 'september', 'сентябрь', 'сентября', 'sentyabr', 'sentyabrya', 'sentabr', 'sentabrya'],
+    ['oct', 'october', 'октябрь', 'октября', 'oktyabr', 'oktyabrya', 'oktabr', 'oktabrya'],
+    ['nov', 'november', 'ноябрь', 'ноября', 'noyabr', 'noyabrya', 'noabr', 'noabrya'],
+    ['dec', 'december', 'декабрь', 'декабря', 'dekabr', 'dekabrya', 'dekabra'],
+  ].forEach((names, month) => names.forEach(name => { MONTHS[name] = month; }));
+
   const WEEKDAY = '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?';
   const DAY_MONTH = new RegExp('^' + WEEKDAY + '(\\d{1,2})(?:\\s*(?:st|nd|rd|th))?\\s+(?:of\\s+)?([a-zа-яё]{3,10})\\.?(?:,?\\s+(\\d{4}))?(?![\\wа-яё])', 'i');
   const MONTH_DAY = new RegExp('^' + WEEKDAY + '([a-zа-яё]{3,10})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?(?![\\wа-яё])', 'i');
@@ -51,25 +41,6 @@
     return monday;
   }
 
-  // The date a heading names, or null if it names none. `anchor` is the date of
-  // the heading before it, or today for the first one.
-  function parseDay(text, anchor, fromHeading = false) {
-    const trimmed = text.trim();
-    const iso = ISO_DAY.exec(trimmed);
-    if (iso) return validDate(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
-    const match = SLASH_DAY.exec(trimmed);
-    if (!match) return parseNamedDay(trimmed, anchor, fromHeading);
-    const first = Number(match[1]);
-    const second = Number(match[2]);
-    let year = null;
-    if (match[3]) year = match[3].length === 2 ? 2000 + Number(match[3]) : Number(match[3]);
-    const readings = [];
-    if (first >= 1 && first <= 12) readings.push({ month: first - 1, day: second, penalty: 0 });
-    if (second >= 1 && second <= 12 && second !== first) readings.push({ month: second - 1, day: first, penalty: DAY_FIRST_PENALTY });
-    return bestReading(readings, year, anchor, fromHeading);
-  }
-
-  // The reading, and the year, that sit closest to the anchor.
   function bestReading(readings, year, anchor, fromHeading) {
     let best = null;
     for (const reading of readings) {
@@ -85,21 +56,8 @@
     return best ? best.date : null;
   }
 
-  // A month name, or a slip of the keyboard in a long one: "novmber" and "oktyabraya"
-  // still name a month. The first three letters must be right, and one wrong letter
-  // is allowed in a name of five or six letters, two in a longer one. So "mayor",
-  // "market" and "decision" stay words.
-  function monthNamed(word) {
-    if (MONTHS[word] !== undefined) return MONTHS[word];
-    for (const [name, month] of Object.entries(MONTHS)) {
-      if (name.length < 5 || name.slice(0, 3) !== word.slice(0, 3)) continue;
-      if (editDistance(word, name) <= (name.length >= 7 ? 2 : 1)) return month;
-    }
-    return undefined;
-  }
-
   function editDistance(a, b) {
-    let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+    let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
     for (let i = 1; i <= a.length; i += 1) {
       const current = [i];
       for (let j = 1; j <= b.length; j += 1) {
@@ -110,7 +68,17 @@
     return previous[b.length];
   }
 
-  // A month written as a word: "3 oct 2026" or "Oct 3".
+  // Exact match, or a small typo in a long month name (first 3 letters must match).
+  function monthNamed(word) {
+    if (MONTHS[word] !== undefined) return MONTHS[word];
+    for (const [name, month] of Object.entries(MONTHS)) {
+      if (name.length >= 5 && name.slice(0, 3) === word.slice(0, 3) && editDistance(word, name) <= (name.length >= 7 ? 2 : 1)) {
+        return month;
+      }
+    }
+    return undefined;
+  }
+
   function parseNamedDay(trimmed, anchor, fromHeading) {
     let day, name, year;
     let match = DAY_MONTH.exec(trimmed);
@@ -118,23 +86,38 @@
     else if ((match = MONTH_DAY.exec(trimmed))) [, name, day, year] = match;
     else return null;
     const month = monthNamed(name.toLowerCase());
-    if (month === undefined) return null;
-    return bestReading([{ month, day: Number(day), penalty: 0 }], year ? Number(year) : null, anchor, fromHeading);
+    return month === undefined ? null : bestReading([{ month, day: Number(day), penalty: 0 }], year ? Number(year) : null, anchor, fromHeading);
   }
 
-  // One date, or null, for each heading text, in order.
+  function parseDay(text, anchor, fromHeading = false) {
+    const trimmed = text.trim();
+    const iso = ISO_DAY.exec(trimmed);
+    if (iso) return validDate(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+    const match = SLASH_DAY.exec(trimmed);
+    if (!match) return parseNamedDay(trimmed, anchor, fromHeading);
+    const first = Number(match[1]);
+    const second = Number(match[2]);
+    const year = match[3] ? (match[3].length === 2 ? 2000 + Number(match[3]) : Number(match[3])) : null;
+    const readings = [];
+    if (first >= 1 && first <= 12) readings.push({ month: first - 1, day: second, penalty: 0 });
+    if (second >= 1 && second <= 12 && second !== first) readings.push({ month: second - 1, day: first, penalty: DAY_FIRST_PENALTY });
+    return bestReading(readings, year, anchor, fromHeading);
+  }
+
+  const isAmbiguousSlash = text => {
+    const m = SLASH_DAY.exec(text.trim());
+    return Boolean(m && Number(m[1]) <= 12 && Number(m[2]) <= 12);
+  };
+
   function assignDates(texts, today = new Date()) {
     let anchor = today;
     let fromHeading = false;
     return texts.map((text, index) => {
-      // The next unambiguous date is a better anchor than the clock for the
-      // first ambiguous heading in an old journal (9/11 followed by 9/15).
+      // Use the next unambiguous date as anchor for a leading ambiguous heading (e.g. 9/11 then 9/15).
       let firstAnchor = anchor;
-      const numeric = SLASH_DAY.exec(text.trim());
-      if (!fromHeading && numeric && Number(numeric[1]) <= 12 && Number(numeric[2]) <= 12) {
+      if (!fromHeading && isAmbiguousSlash(text)) {
         for (const next of texts.slice(index + 1)) {
-          const slash = SLASH_DAY.exec(next.trim());
-          if (slash && Number(slash[1]) <= 12 && Number(slash[2]) <= 12) continue;
+          if (isAmbiguousSlash(next)) continue;
           const date = parseDay(next, anchor);
           if (date) { firstAnchor = date; break; }
         }
@@ -145,21 +128,9 @@
     });
   }
 
-  // The last day heading of a note ends the window. It does not depend on the
-  // clock, so the note looks the same on any day.
-  function lastDay(dates) {
-    for (let index = dates.length - 1; index >= 0; index -= 1) if (dates[index]) return dates[index];
-    return null;
-  }
-
-  // Compact mode keeps this many days open, counting the last day heading.
-  const DAYS_SHOWN = 1;
-  // Midnight of the oldest day that stays open.
-  function shownFromDay(last, count = DAYS_SHOWN) {
-    return new Date(last.getFullYear(), last.getMonth(), last.getDate() - (count - 1)).getTime();
-  }
-
-  const monthKey = week => { const date = new Date(week); return date.getFullYear() + '-' + date.getMonth(); };
+  const lastDay = dates => [...dates].reverse().find(Boolean) || null;
+  const shownFromDay = (last, count = DAYS_SHOWN) => new Date(last.getFullYear(), last.getMonth(), last.getDate() - (count - 1)).getTime();
+  const monthKey = week => { const d = new Date(week); return d.getFullYear() + '-' + d.getMonth(); };
 
   root.NoteWeeks = { mondayOf, parseDay, assignDates, lastDay, shownFromDay, monthKey };
 })(typeof window !== 'undefined' ? window : module.exports);

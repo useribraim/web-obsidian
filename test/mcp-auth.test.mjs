@@ -3,33 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { authenticateMcp, mcpAuthResponse } from '../mcp-auth.js';
+import { mockD1 } from './d1-mock.mjs';
 
 const migration = readFileSync(new URL('../migrations/0008_add_mcp.sql', import.meta.url), 'utf8');
-
-function database(sqlite) {
-  return {
-    prepare(sql) {
-      const statement = sqlite.prepare(sql);
-      let args = [];
-      return {
-        bind(...values) { args = values; return this; },
-        async first() { return statement.get(...args) ?? null; },
-        async all() { return { results: statement.all(...args) }; },
-        async run() { return { meta: { changes: Number(statement.run(...args).changes) } }; },
-      };
-    },
-    async batch(statements) {
-      sqlite.exec('BEGIN');
-      try {
-        for (const statement of statements) await statement.run();
-        sqlite.exec('COMMIT');
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  };
-}
 
 function b64url(bytes) {
   let binary = '';
@@ -45,7 +21,7 @@ test('agent bearer tokens are hashed, scoped, and revoked', async () => {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migration);
   sqlite.exec(migration);
-  const env = { DB: database(sqlite), PASSWORD: 'test-password' };
+  const env = { DB: mockD1(sqlite), PASSWORD: 'test-password' };
   const origin = 'https://notes.test';
   const request = (path, method = 'GET', body, headers = {}) => mcpAuthResponse(new Request(origin + path, {
     method,
@@ -84,7 +60,7 @@ test('agent bearer tokens are hashed, scoped, and revoked', async () => {
 test('OAuth grants enforce CSRF, PKCE, metadata, rotation, expiry, and revocation', async () => {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migration);
-  const env = { DB: database(sqlite), PASSWORD: 'test-password' };
+  const env = { DB: mockD1(sqlite), PASSWORD: 'test-password' };
   const origin = 'https://notes.test';
   const register = await mcpAuthResponse(new Request(origin + '/oauth/register', {
     method: 'POST',

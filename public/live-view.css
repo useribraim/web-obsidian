@@ -4,7 +4,8 @@
 .live-view .ll { position: relative; min-height: 1.65em; padding-left: calc(var(--indent, 0) * 1.5em); }
 .live-view ::selection { background: var(--selection); }
 
-.live-view .live-hide { font-size: 0; letter-spacing: 0; }
+/* The second selector outranks the font size that .s-code sets further down. */
+.live-view .live-hide, .live-view .s-code.live-hide { font-size: 0; letter-spacing: 0; }
 .live-view .live-mark { color: var(--subtle); font-weight: 400; font-style: normal; text-decoration: none; }
 
 .live-view .ll-heading { font-weight: 650; line-height: 1.25; margin: .5em 0 .2em; }
@@ -25,6 +26,9 @@
 .live-view .ll-ordered { padding-left: calc(.5em + var(--indent, 0) * 1.5em); }
 .live-view .live-box { position: absolute; left: calc(.1em + var(--indent, 0) * 1.5em); top: .35em; width: 1em; height: 1em; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .live-view .ll-task.ll-active .live-box { display: none; }
+/* A subtask is quieter than its parent: grey text and a smaller, fainter box. */
+.live-view .ll-subtask { color: var(--muted); }
+.live-view .ll-subtask .live-box { top: .42em; width: .85em; height: .85em; opacity: .7; }
 .live-view .ll-done:not(.ll-active) { color: var(--subtle); text-decoration: line-through; }
 
 .live-view .ll-quote { padding-left: 1em; border-left: 3px solid var(--accent-border); color: var(--muted); }

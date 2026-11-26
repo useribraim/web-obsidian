@@ -101,9 +101,14 @@ refresh, and replay revocation against an isolated local Wrangler database.
   work as in **Edit**.
 - Primary tasks use `- [ ] task`. For a secondary task, write `- [ ] > subtask`
   or indent a task with a tab or two spaces. Secondary tasks have smaller,
-  indented checkboxes; the `>` stays in the source and is hidden in the preview.
-  Each checkbox changes only its own task. A completed parent does not cross out
-  unfinished subtasks. Click a task's text or its checkbox to tick it.
+  fainter checkboxes and grey text; the `>` stays in the source and is hidden
+  in the preview. Click a task's text or its checkbox to tick it.
+  - Ticking a parent ticks every subtask below it, and unticking the parent
+    opens them again. In **Live** this is one undo step. Ticking a subtask
+    changes that subtask and its own subtasks only; it never changes the parent.
+  - The subtasks of a parent end at the next task or list item at the parent's
+    depth, at a heading and at a `---` rule. A paragraph does not end them.
+    ⌘L still flips only the selected lines.
 - Open the **⋯** menu and tick **Focus mode** to show only the Markdown, the preview and the timer. The
   choice stays after a reload, until you untick it.
 - Notes with day headings open compact, every time. Only the last day stays
