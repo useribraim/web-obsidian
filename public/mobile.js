@@ -15,8 +15,6 @@
   const image = $('#add-image');
   const format = $('#format-group');
   const unravel = $('#unravel');
-  const timer = $('#mobile-timer');
-  const PAGE_TITLES = { books: 'Books', files: 'Files', report: 'Time report', interview: 'Interview prep' };
   let open = false;
 
   function setOpen(value, restoreFocus = true) {
@@ -49,30 +47,17 @@
   document.addEventListener('note-shown', () => { if (open) setOpen(false); });
 
   function updateTitle() {
-    const page = main.dataset.page;
-    more.hidden = phone.matches && page !== 'notes';
-    const label = page === 'notes' ? main.dataset.noteTitle || 'New note' : PAGE_TITLES[page] || 'Notes';
+    const label = main.dataset.noteTitle || 'New note';
     if (title.textContent !== label) title.textContent = label;
     title.title = label;
   }
-  new MutationObserver(records => {
-    updateTitle();
-    if (open && main.dataset.page !== 'notes' && records.some(record => record.attributeName === 'data-page')) setOpen(false);
-  }).observe(main, { attributes: true, attributeFilter: ['data-page', 'data-note-title'] });
-
-  function updateTimer() {
-    timer.hidden = !$('#toggle-timer').classList.contains('running');
-    timer.textContent = '● ' + $('#clock').textContent;
-  }
-  new MutationObserver(updateTimer).observe($('.timer'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
-  timer.addEventListener('click', () => { setOpen(true); $('#toggle-timer').focus(); });
+  new MutationObserver(updateTitle).observe(main, { attributes: true, attributeFilter: ['data-note-title'] });
 
   function layout() {
     setOpen(false, false);
     if (phone.matches) { header.append(more); moreMenu.prepend(image, unravel); }
     else { toolbar.append(more); toolbar.insertBefore(unravel, format); format.append(image); }
     updateTitle();
-    updateTimer();
   }
   phone.addEventListener('change', layout);
   layout();

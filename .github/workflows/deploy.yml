@@ -25,44 +25,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Test the notebook and MCP server
+      - name: Test the notebook
         run: npm test
 
-      # Each migration in this list must be safe to run more than once.
-      - name: Apply the database migrations
+      - name: Apply the images migration
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           wranglerVersion: "4"
           command: d1 execute ibraim-obsidian-notes --remote --file migrations/0004_add_images.sql
-
-      - name: Apply the books migration
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          wranglerVersion: "4"
-          command: d1 execute ibraim-obsidian-notes --remote --file migrations/0005_add_books.sql
-
-      - name: Apply the files migration
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          wranglerVersion: "4"
-          command: d1 execute ibraim-obsidian-notes --remote --file migrations/0006_add_files.sql
-
-      - name: Apply the MCP migration
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          wranglerVersion: "4"
-          command: d1 execute ibraim-obsidian-notes --remote --file migrations/0008_add_mcp.sql
-
-      - name: Apply the daily list migration
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          wranglerVersion: "4"
-          command: d1 execute ibraim-obsidian-notes --remote --file migrations/0010_add_daily_list.sql
 
       - name: Deploy the Worker
         uses: cloudflare/wrangler-action@v3

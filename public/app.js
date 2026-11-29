@@ -54,40 +54,6 @@ function setStatus(node, text, error = false) {
   node.textContent = text;
   node.classList.toggle('error', error);
 }
-function formatBytes(bytes, decimals = 1) {
-  return bytes >= 1e6 ? (bytes / 1e6).toFixed(decimals) + ' MB' : Math.max(1, Math.round(bytes / 1e3)) + ' KB';
-}
-// Delete asks twice: the first click arms the button, the second one deletes.
-function armDelete(button, onDelete) {
-  if (button.dataset.armed) { onDelete(); return; }
-  button.dataset.armed = '1';
-  button.textContent = 'Delete forever?';
-  button.classList.add('armed');
-  const disarm = () => {
-    clearTimeout(timer);
-    delete button.dataset.armed;
-    button.textContent = 'Delete';
-    button.classList.remove('armed');
-  };
-  const timer = setTimeout(disarm, 4000);
-  button.onblur = disarm;
-}
-function uploadFile(url, file, onProgress) {
-  return new Promise((resolve, reject) => {
-    const request = new XMLHttpRequest();
-    request.open('POST', url);
-    request.setRequestHeader('Content-Type', 'application/octet-stream');
-    request.upload.onprogress = event => { if (event.lengthComputable) onProgress?.(Math.round(event.loaded / event.total * 100)); };
-    request.onload = () => {
-      let result = {};
-      try { result = JSON.parse(request.responseText); } catch {}
-      if (request.status >= 200 && request.status < 300) resolve(result);
-      else reject(new Error(result.error || 'The upload failed. Please try again.'));
-    };
-    request.onerror = () => reject(new Error('The upload failed. Check your connection.'));
-    request.send(file);
-  });
-}
 function bindFileDrop(target, activeClass, onFiles, canDrop = () => true) {
   target.addEventListener('dragover', event => {
     if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
@@ -181,8 +147,6 @@ let renaming = false;
 let lastClick = { id: null, time: 0 };
 const phoneLayout = window.matchMedia('(max-width: 600px)');
 let view = phoneLayout.matches ? 'edit' : 'split';
-
-$('#logout').onclick = async () => { await fetch('/api/auth/logout', { method: 'POST' }); location.reload(); };
 
 const message = (text, error = false) => setStatus(status, text, error);
 const api = (path, options) => jsonApi('/api/notes', path, options);
@@ -857,7 +821,6 @@ async function renameNote(id, newTitle) {
 }
 function setBusy(value) { busy = value; updateControls(); render(); }
 function resetDraft() {
-  showReport(false);
   clearTimeout(timer);
   current = null;
   closePinnedEditor();
@@ -870,7 +833,6 @@ function resetDraft() {
   render();
 }
 function show(note) {
-  showReport(false);
   current = note;
   restoreWeekPick(note.id);
   setNoteText(note.content);
@@ -949,12 +911,6 @@ async function openNote(id, { active = false } = {}) {
   } catch (error) { message(error.message, true); }
   finally { setBusy(false); }
 }
-document.addEventListener('interview-note-saved', event => {
-  if (mode !== 'active') return;
-  const note = event.detail;
-  notes = [note, ...notes.filter(item => item.id !== note.id)];
-  render();
-});
 newButton.onclick = async () => {
   if (busy || mode === 'trash' || !(await flush())) return;
   resetDraft();
@@ -1103,7 +1059,6 @@ function applyFocus() {
   else applyView();
 }
 focusMode.addEventListener('change', () => {
-  if (focusMode.checked) showReport(false);
   applyFocus();
   store.set(FOCUS_KEY, focusMode.checked ? '1' : '0');
 });
@@ -1208,13 +1163,6 @@ spellcheck.addEventListener('change', () => { applySpellcheck(); store.set(SPELL
 applySpellcheck();
 
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && main.dataset.page === 'report' && !event.isComposing) {
-    event.preventDefault();
-    if (editingId) { editingId = null; renderReport(); return; }
-    showReport(false);
-    reportButton.focus();
-    return;
-  }
   if (!(event.metaKey || event.ctrlKey)) return;
   if (document.activeElement === live) content.setSelectionRange(live.selectionStart, live.selectionEnd);
   const key = event.key.toLowerCase();
@@ -1367,244 +1315,7 @@ preview.addEventListener('error', event => {
   if (button && !button.querySelector('.image-error')) button.append(el('span', { class: 'image-error', text: 'Image unavailable' }));
 }, true);
 
-// Time tracker. One entry runs at a time. Totals are computed in local time.
-const task = $('#task');
-const clock = $('#clock');
-const toggleTimer = $('#toggle-timer');
-const reportButton = $('#report');
-const reportView = $('#report-view');
-const weekChart = $('#week-chart');
-const entriesView = $('#entries');
-const sums = {
-  today: [$('#sum-today'), $('#report-today')],
-  week: [$('#sum-week'), $('#report-week')],
-  month: [$('#sum-month'), $('#report-month')],
-};
-let entries = [];
-let running = null;
-let timerBusy = false;
-let editingId = null;
-let clockTick = null;
-
-const timeApi = (path, options) => jsonApi('/api/time', path, options);
-const startOfWeek = date => { const day = startOfDay(date); day.setDate(day.getDate() - ((day.getDay() + 6) % 7)); return day; };
-const startOfMonth = date => new Date(date.getFullYear(), date.getMonth(), 1);
-const addDays = (date, days) => { const next = new Date(date); next.setDate(next.getDate() + days); return next; };
-const entryEnd = (entry, now) => entry.stopped_at ? Date.parse(entry.stopped_at) : now;
-const overlap = (entry, from, to, now) => Math.max(0, Math.min(entryEnd(entry, now), to.getTime()) - Math.max(Date.parse(entry.started_at), from.getTime()));
-const total = (from, to, now) => entries.reduce((sum, entry) => sum + overlap(entry, from, to, now), 0);
-const pad2 = n => String(n).padStart(2, '0');
-const formatHours = ms => { const m = Math.floor(ms / 60000); return `${Math.floor(m / 60)}:${pad2(m % 60)}`; };
-const formatClock = ms => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 3600)}:${pad2(Math.floor((s % 3600) / 60))}:${pad2(s % 60)}`; };
-const formatTime = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const formatDay = date => date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
-const localInputValue = iso => {
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-};
-
-function updateTotals() {
-  const nowDate = new Date();
-  const now = nowDate.getTime();
-  const today = startOfDay(nowDate);
-  const week = startOfWeek(nowDate);
-  const values = {
-    today: total(today, addDays(today, 1), now),
-    week: total(week, addDays(week, 7), now),
-    month: total(startOfMonth(nowDate), new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 1), now),
-  };
-  for (const [key, value] of Object.entries(values)) {
-    for (const element of sums[key]) element.textContent = formatHours(value);
-  }
-}
-function updateClock() {
-  const elapsed = running ? Date.now() - Date.parse(running.started_at) : 0;
-  clock.textContent = running ? formatClock(elapsed) : '0:00:00';
-  updateTotals();
-  if (running && main.dataset.page === 'report') {
-    const duration = entriesView.querySelector(`[data-id="${running.id}"] .entry-duration`);
-    if (duration) duration.textContent = formatClock(elapsed);
-  }
-}
-function applyRunning() {
-  running = entries.find(entry => !entry.stopped_at) || null;
-  toggleTimer.textContent = running ? 'Stop' : 'Start';
-  toggleTimer.classList.toggle('running', Boolean(running));
-  toggleTimer.disabled = task.disabled = timerBusy;
-  if (running) {
-    if (document.activeElement !== task) task.value = running.description;
-    document.title = 'Notes — ' + (running.description || 'Timer running');
-    if (!clockTick) clockTick = setInterval(updateClock, 1000);
-  } else {
-    document.title = 'Notes';
-    clearInterval(clockTick);
-    clockTick = null;
-  }
-  updateClock();
-}
-async function loadEntries() {
-  const now = new Date();
-  const since = new Date(Math.min(startOfWeek(now).getTime(), startOfMonth(now).getTime()));
-  entries = await timeApi('?since=' + encodeURIComponent(since.toISOString()));
-  applyRunning();
-  if (main.dataset.page === 'report' && !editingId) renderReport();
-}
-async function withTimer(action) {
-  if (timerBusy) return;
-  timerBusy = true;
-  applyRunning();
-  try { await action(); }
-  catch (error) { message(error.message, true); }
-  finally { timerBusy = false; applyRunning(); }
-}
-toggleTimer.onclick = () => withTimer(async () => {
-  if (running) {
-    const stopped = await timeApi('/' + running.id + '/stop', { method: 'POST' });
-    entries = entries.map(entry => entry.id === stopped.id ? stopped : entry);
-    task.value = stopped.description;
-    message('Timer stopped');
-  } else {
-    const started = await timeApi('', { method: 'POST', body: { description: task.value.trim() } });
-    entries = [started, ...entries.map(entry => entry.stopped_at ? entry : { ...entry, stopped_at: started.started_at })];
-    message('Timer started');
-  }
-  if (main.dataset.page === 'report') renderReport();
-});
-task.addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !running) { event.preventDefault(); toggleTimer.click(); }
-});
-task.addEventListener('change', () => {
-  if (!running || task.value.trim() === running.description) return;
-  timeApi('/' + running.id, { method: 'PUT', body: { description: task.value.trim() } }).then(saved => {
-    entries = entries.map(entry => entry.id === saved.id ? saved : entry);
-    applyRunning();
-    if (main.dataset.page === 'report') renderReport();
-  }).catch(error => message(error.message, true));
-});
-
-function renderWeekChart() {
-  const nowDate = new Date();
-  const now = nowDate.getTime();
-  const weekStart = startOfWeek(nowDate);
-  const today = startOfDay(nowDate).getTime();
-  const days = Array.from({ length: 7 }, (_, offset) => {
-    const from = addDays(weekStart, offset);
-    return { from, ms: total(from, addDays(from, 1), now) };
-  });
-  const max = Math.max(...days.map(day => day.ms), 1);
-  weekChart.replaceChildren(...days.map(day => el('div', {
-    class: 'bar' + (day.from.getTime() === today ? ' today' : ''),
-    title: `${formatDay(day.from)}: ${formatHours(day.ms)}`,
-  },
-    el('span', { class: 'bar-value', text: day.ms ? formatHours(day.ms) : '' }),
-    el('div', { class: 'bar-fill', style: { height: Math.round((day.ms / max) * 100) + '%' } }),
-    el('span', { class: 'bar-label', text: day.from.toLocaleDateString([], { weekday: 'short' }) }),
-  )));
-}
-function entryRow(entry) {
-  const now = Date.now();
-  if (editingId === entry.id) return el('div', { class: 'entry editing', dataset: { id: entry.id } }, entryForm(entry));
-  return el('div', { class: 'entry', dataset: { id: entry.id } },
-    el('span', { class: 'entry-desc' + (entry.description ? '' : ' empty'), text: entry.description || 'No description', title: entry.description }),
-    el('span', { class: 'entry-range', text: `${formatTime(entry.started_at)} – ${entry.stopped_at ? formatTime(entry.stopped_at) : 'now'}` }),
-    el('span', { class: 'entry-duration', text: entry.stopped_at ? formatHours(entryEnd(entry, now) - Date.parse(entry.started_at)) : formatClock(now - Date.parse(entry.started_at)) }),
-    el('span', { class: 'entry-actions' },
-      entry.stopped_at && el('button', { text: 'Edit', onclick: () => { editingId = entry.id; renderReport(); } }),
-      el('button', { class: 'danger', text: 'Delete', onclick: () => deleteEntry(entry) }),
-    ));
-}
-function entryForm(entry) {
-  const description = el('input', { type: 'text', value: entry.description, maxLength: 200, placeholder: 'Description', 'aria-label': 'Description' });
-  const started = el('input', { type: 'datetime-local', value: localInputValue(entry.started_at), required: true, 'aria-label': 'Start time' });
-  const stopped = el('input', { type: 'datetime-local', value: localInputValue(entry.stopped_at), required: true, 'aria-label': 'Stop time' });
-  const form = el('form', {
-    class: 'entry-form',
-    onsubmit: event => {
-      event.preventDefault();
-      const startedAt = new Date(started.value);
-      const stoppedAt = new Date(stopped.value);
-      if (Number.isNaN(startedAt.getTime()) || Number.isNaN(stoppedAt.getTime())) { message('Give the entry a valid start and stop time.', true); return; }
-      if (stoppedAt < startedAt) { message('The stop time must come after the start time.', true); return; }
-      withTimer(async () => {
-        const saved = await timeApi('/' + entry.id, {
-          method: 'PUT', body: { description: description.value.trim(), started_at: startedAt.toISOString(), stopped_at: stoppedAt.toISOString() },
-        });
-        entries = entries.map(item => item.id === saved.id ? saved : item);
-        editingId = null;
-        message('Entry saved');
-        renderReport();
-      });
-    },
-  }, description, started, stopped, el('span', { class: 'entry-form-actions' },
-    el('button', { type: 'button', class: 'tool', text: 'Cancel', onclick: () => { editingId = null; renderReport(); } }),
-    el('button', { type: 'submit', class: 'tool', text: 'Save' }),
-  ));
-  description.focus();
-  return form;
-}
-async function deleteEntry(entry) {
-  if (!confirm(`Delete ${entry.description ? `"${entry.description}"` : 'this entry'}? This cannot be undone.`)) return;
-  await withTimer(async () => {
-    await timeApi('/' + entry.id, { method: 'DELETE' });
-    entries = entries.filter(item => item.id !== entry.id);
-    if (editingId === entry.id) editingId = null;
-    message('Entry deleted');
-    renderReport();
-  });
-}
-function renderReport() {
-  updateTotals();
-  renderWeekChart();
-  const now = Date.now();
-  const monthStart = startOfMonth(new Date());
-  const shown = entries.filter(entry => entryEnd(entry, now) >= monthStart.getTime())
-    .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at));
-  if (!shown.length) {
-    entriesView.replaceChildren(el('div', { class: 'empty', text: 'No time tracked this month. Type a task and press Start.' }));
-    return;
-  }
-  const groups = new Map();
-  for (const entry of shown) {
-    const key = startOfDay(new Date(entry.started_at)).getTime();
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(entry);
-  }
-  entriesView.replaceChildren(...[...groups].map(([key, group]) => {
-    const day = new Date(key);
-    return el('section', { class: 'day' },
-      el('div', { class: 'day-head' }, el('span', { text: formatDay(day) }), el('b', { text: formatHours(total(day, addDays(day, 1), now)) })),
-      ...group.map(entryRow));
-  }));
-}
-
-const subpages = [];
-function showReport(open) {
-  for (const page of subpages) page.close?.();
-  main.dataset.page = open ? 'report' : 'notes';
-  reportView.hidden = !open;
-  if (open) renderReport();
-  else editingId = null;
-}
-function registerPage(page) {
-  subpages.push(page);
-  if (window.notesReady) page.route?.();
-}
-window.addEventListener('hashchange', () => { for (const page of subpages) page.route?.(); });
-window.App = { $, el, store, jsonApi, inlineRename, setStatus, formatBytes, armDelete, uploadFile, bindFileDrop, registerPage };
-
-reportButton.onclick = () => showReport(main.dataset.page !== 'report');
-$('#close-report').onclick = () => showReport(false);
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') loadEntries().catch(error => message(error.message, true));
-});
-setInterval(() => { if (document.visibilityState === 'visible') loadEntries().catch(() => {}); }, 60_000);
-setInterval(() => {
-  if (!running) return;
-  timeApi('/' + running.id + '/heartbeat', { method: 'POST' })
-    .then(updated => { if (updated.stopped_at) return loadEntries(); })
-    .catch(() => {});
-}, 5 * 60_000);
-loadEntries().catch(error => message(error.message, true));
+window.App = { $ };
 
 // Size the workspace to the visible viewport on phones without fighting Android's keyboard.
 if (window.visualViewport) {
@@ -1640,7 +1351,4 @@ async function init() {
     else { message('New note'); content.focus(); }
   } catch (error) { setBusy(false); message(error.message, true); }
 }
-init().then(() => {
-  window.notesReady = true;
-  for (const page of subpages) page.route?.();
-});
+init();
