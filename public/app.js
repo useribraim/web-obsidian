@@ -75,28 +75,6 @@ function bindFileDrop(target, activeClass, onFiles, canDrop = () => true) {
 const content = $('#content');
 const preview = $('#preview');
 const editor = $('#editor');
-// Live view edits the rendered note, as Obsidian does: the line with the caret
-// shows its Markdown, and every other line shows the result. The textarea stays
-// the source of the note so saving, folding and shortcuts work unchanged.
-const live = LiveView.create($('#live'));
-live.addEventListener('input', () => {
-  content.value = live.value;
-  content.setSelectionRange(live.selectionStart, live.selectionEnd);
-  content.dispatchEvent(new Event('input', { bubbles: true }));
-});
-document.addEventListener('selectionchange', event => {
-  if (event.target === document && document.activeElement === live) {
-    content.setSelectionRange(live.selectionStart, live.selectionEnd);
-  }
-});
-function syncLive() {
-  if (editor.dataset.view !== 'live' || live.value === content.value) return;
-  live.value = content.value;
-  if (document.activeElement === live) {
-    live.setSelectionRange(content.selectionStart, content.selectionEnd);
-    window.getSelection().focusNode?.parentElement?.scrollIntoView({ block: 'nearest' });
-  }
-}
 
 const pinnedNote = $('#pinned-note');
 const pinnedText = $('#pinned-text');
@@ -343,13 +321,15 @@ function pinnedReminderAt(source) {
   return { text: '', end: -1 };
 }
 function renderPreview() {
-  syncLive();
-  const reminder = pinnedReminder(noteText());
-  pinnedNote.hidden = !reminder;
-  if (pinnedText.textContent !== reminder) pinnedText.textContent = reminder;
-  if (editor.dataset.view === 'edit' || editor.dataset.view === 'live') return;
+  const source = noteText();
+  const pin = pinnedReminderAt(source);
+  pinnedNote.hidden = !pin.text;
+  const pinHtml = pin.text ? pin.text.split('\n').map(renderInline).join('<br>') : '';
+  if (pinnedText.innerHTML !== pinHtml) pinnedText.innerHTML = pinHtml;
+  if (editor.dataset.view === 'edit') return;
   taskCount = 0;
-  preview.innerHTML = renderMarkdown(noteText());
+  const body = pin.end >= 0 ? source.slice(0, pin.start) + source.slice(pin.end) : source;
+  preview.innerHTML = renderMarkdown(body);
   const nodes = [...preview.children];
   const headings = nodes.filter(node => /^H[1-6]$/.test(node.tagName));
   const dates = NoteWeeks.assignDates(headings.map(node => node.textContent));
@@ -583,20 +563,56 @@ function setNoteText(text) {
 }
 // Offsets of every task line, in the order the preview numbers them.
 function taskLineOffsets(source) {
+  const normalized = source.replace(/\r\n?/g, '\n');
+  const pin = pinnedReminderAt(normalized);
   const offsets = [];
   let offset = 0;
   let fenced = false;
-  for (const line of source.replace(/\r\n?/g, '\n').split('\n')) {
+  for (const line of normalized.split('\n')) {
     const trimmed = line.trim();
+    const inPin = pin.end >= 0 && offset >= pin.start && offset < pin.end;
     if (fenced) { if (/^```\s*$/.test(trimmed)) fenced = false; }
     else if (/^```\w*\s*$/.test(trimmed)) fenced = true;
-    else if (TASK.test(line.replace(/^(\s*>\s?)+/, ''))) offsets.push(offset);
+    else if (!inPin && TASK.test(line.replace(/^(\s*>\s?)+/, ''))) offsets.push(offset);
     offset += line.length + 1;
   }
   return offsets;
 }
 function toggleTaskLine(line) {
   return line.replace(/\[([ xX])\]/, (_, state) => state === ' ' ? '[x]' : '[ ]');
+}
+function taskDepth(line) {
+  const match = /^([ \t]*)/.exec(line);
+  return match[1].replace(/\t/g, '  ').length;
+}
+function subtaskLines(lines, index) {
+  const parentLine = lines[index];
+  const parentMatch = TASK.exec(parentLine);
+  if (!parentMatch) return [];
+  const parentIndent = taskDepth(parentLine);
+  const parentSecondary = parentIndent > 0 || /^>\s*/.test(parentMatch[3]);
+  const found = [];
+  let fenced = false;
+  for (let at = index + 1; at < lines.length; at += 1) {
+    const line = lines[at];
+    const trimmed = line.trim();
+    if (fenced) { if (/^(```|~~~)\s*$/.test(trimmed)) fenced = false; continue; }
+    if (/^(```|~~~)/.test(trimmed)) { fenced = true; continue; }
+    if (/^#{1,6}\s/.test(line) || /^(?:[-*_]\s*){3,}$/.test(trimmed)) break;
+    const task = TASK.exec(line);
+    if (task) {
+      const indent = taskDepth(line);
+      const shorthand = /^>\s*/.test(task[3]) && !/^>\S/.test(task[3]);
+      if (indent > parentIndent || (shorthand && !parentSecondary)) found.push(at);
+      else if (indent <= parentIndent) break;
+    } else if (/^[ \t]*(?:[-*+]|\d+[.)])\s+/.test(line) && taskDepth(line) <= parentIndent) {
+      break;
+    }
+  }
+  return found;
+}
+function setTaskDone(line, done) {
+  return TASK.test(line) ? line.replace(/\[([ xX])\]/, done ? '[x]' : '[ ]') : line;
 }
 // A click on a preview check box flips the matching source line without
 // moving the editor's focus or scroll position.
@@ -610,8 +626,8 @@ preview.addEventListener('change', event => {
   const done = /\[([ xX])\]/.exec(lines[0])[1] === ' ';
   lines[0] = toggleTaskLine(lines[0]);
   // A parent gives its new state to its subtasks.
-  const subtasks = NoteTokenizer.subtaskLines(lines, 0);
-  for (const at of subtasks) lines[at] = NoteTokenizer.setTaskDone(lines[at], done);
+  const subtasks = subtaskLines(lines, 0);
+  for (const at of subtasks) lines[at] = setTaskDone(lines[at], done);
   const changed = lines.slice(0, (subtasks[subtasks.length - 1] || 0) + 1).join('\n');
   const end = offset + changed.length;
   // A task in a folded week lives outside the textarea, and its subtasks can
@@ -653,13 +669,6 @@ function toggleTasks() {
   else content.setSelectionRange(start, start + text.length);
 }
 function replaceSelection(text, start, end) {
-  if (editor.dataset.view === 'live') {
-    live.setRangeText(text, start, end, 'end');
-    content.value = live.value;
-    content.setSelectionRange(live.selectionStart, live.selectionEnd);
-    content.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
   content.focus();
   content.setSelectionRange(start, end);
   let ok = false;
@@ -709,21 +718,31 @@ function wrapSelection(marker) {
 
 function updateControls() {
   const trashed = Boolean(current?.deleted_at);
-  content.disabled = busy || trashed || (mode === 'trash' && !current);
-  live.disabled = content.disabled;
-  deleteButton.hidden = mode === 'trash';
+  const inTrash = mode === 'trash';
+  content.disabled = busy || trashed || (inTrash && !current);
+  for (const box of preview.querySelectorAll('input[data-task]')) box.disabled = content.disabled || inTrash;
+  $('.views').hidden = inTrash;
+  unravelButton.hidden = inTrash;
+  $('#format-group').hidden = inTrash || trashed;
+  editor.hidden = inTrash && !current;
+  if (inTrash && current) editor.dataset.view = 'preview';
+  deleteButton.hidden = inTrash;
   deleteButton.disabled = busy;
   restoreButton.hidden = !trashed;
   restoreButton.disabled = busy;
   purgeButton.hidden = !trashed;
   purgeButton.disabled = busy;
-  newButton.hidden = mode === 'trash';
+  newButton.hidden = inTrash;
   newButton.disabled = busy;
-  $('#mobile-rename').disabled = busy || !current || mode !== 'active';
-  imageButton.hidden = mode === 'trash' || trashed;
+  $('#mobile-rename').disabled = busy || !current || inTrash;
+  imageButton.hidden = inTrash || trashed;
   imageButton.disabled = busy;
-  trashLabel.textContent = mode === 'trash' ? 'Back' : 'Trash';
-  trashButton.title = mode === 'trash' ? 'Back to notes' : 'Trash';
+  if (typeof pinnedEdit !== 'undefined' && pinnedForm.hidden) {
+    pinnedEdit.hidden = inTrash || trashed || !current || busy;
+    pinnedEdit.disabled = busy;
+  }
+  trashLabel.textContent = inTrash ? 'Back' : 'Trash';
+  trashButton.title = inTrash ? 'Back to notes' : 'Trash';
   trashButton.setAttribute('aria-label', trashButton.title);
 }
 function noteDate(iso) {
@@ -735,28 +754,6 @@ function noteDate(iso) {
   return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: days > 300 ? 'numeric' : undefined });
 }
 
-const searchBox = $('#search');
-let searchQuery = '';
-let searchResults = [];
-let searchTimer = 0;
-searchBox.addEventListener('input', () => {
-  clearTimeout(searchTimer);
-  searchQuery = searchBox.value.trim();
-  if (!searchQuery) { render(); return; }
-  searchTimer = setTimeout(async () => {
-    const asked = searchQuery;
-    try {
-      const found = await api('?q=' + encodeURIComponent(asked));
-      if (asked === searchQuery) { searchResults = found; render(); }
-    } catch (error) { message(error.message, true); }
-  }, 250);
-});
-searchBox.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !searchBox.value) return;
-  event.preventDefault();
-  searchBox.value = searchQuery = '';
-  render();
-});
 async function refreshBin() {
   try { bin.classList.toggle('full', (await api('?trash=1')).length > 0); } catch {}
 }
@@ -764,8 +761,7 @@ function render() {
   main.dataset.noteTitle = current?.title || (mode === 'trash' ? 'Trash' : 'New note');
   if (renaming) return;
   list.replaceChildren();
-  const shown = mode === 'active' && searchQuery ? searchResults : notes;
-  for (const note of shown) {
+  for (const note of notes) {
     list.append(el('button', {
       class: 'note' + (note.id === current?.id ? ' active' : ''),
       dataset: { id: note.id },
@@ -782,8 +778,8 @@ function render() {
       },
     }, el('span', { class: 'note-title', text: note.title }), el('span', { class: 'note-date', text: noteDate(note.updated_at || note.deleted_at) })));
   }
-  if (!shown.length) {
-    list.append(el('div', { class: 'empty', text: mode === 'trash' ? 'Trash is empty.' : searchQuery ? 'No note matches.' : 'Your first page starts here.' }));
+  if (!notes.length) {
+    list.append(el('div', { class: 'empty', text: mode === 'trash' ? 'Trash is empty.' : 'Your first page starts here.' }));
   }
 }
 async function startRename(id) {
@@ -804,9 +800,8 @@ async function startRename(id) {
 }
 $('#mobile-rename').addEventListener('click', () => {
   if (busy || !current || mode !== 'active') return;
-  searchBox.value = searchQuery = '';
-  render();
-  window.mobileNavigation?.open();
+  if (phoneLayout.matches) window.mobileNavigation?.open();
+  else if (document.body.classList.contains('collapsed')) applyCollapsed(false);
   startRename(current.id);
 });
 async function renameNote(id, newTitle) {
@@ -826,20 +821,21 @@ function resetDraft() {
   closePinnedEditor();
   restoreWeekPick(null);
   foldedSource = content.value = '';
-  renderPreview();
+  updateFoldNote();
   dirty = blocked = false;
   blockedMessage = '';
   updateControls();
+  renderPreview();
   render();
 }
 function show(note) {
   current = note;
   restoreWeekPick(note.id);
   setNoteText(note.content);
-  renderPreview();
   dirty = blocked = false;
   blockedMessage = '';
   updateControls();
+  renderPreview();
   render();
   document.dispatchEvent(new Event('note-shown'));
   const text = noteText();
@@ -878,10 +874,14 @@ async function saveNote() {
     return false;
   } finally { savingPromise = null; }
 }
+function deriveTitle(text) {
+  const match = /^\s*#\s+(.+)$/m.exec(text);
+  return match ? match[1].trim().slice(0, 200) || 'Untitled note' : 'Untitled note';
+}
 async function doSave() {
   message('Saving…');
-  const sentTitle = current?.title || 'Untitled note';
   const sentContent = noteText();
+  const sentTitle = current?.title || deriveTitle(sentContent);
   const saved = await api(current ? '/' + current.id : '', {
     method: current ? 'PUT' : 'POST',
     body: { title: sentTitle, content: sentContent, version: current?.version },
@@ -923,6 +923,7 @@ trashButton.onclick = async () => {
   if (busy || (mode === 'active' && !(await flush()))) return;
   mode = mode === 'active' ? 'trash' : 'active';
   resetDraft();
+  applyView();
   setBusy(true);
   try {
     notes = await api(mode === 'trash' ? '?trash=1' : '');
@@ -1035,9 +1036,9 @@ content.addEventListener('blur', () => { tabMovesFocus = false; clearTimeout(ref
 
 const VIEW_KEY = 'noteView';
 const savedView = store.get(VIEW_KEY);
-if (savedView && ['edit', 'live', 'split', 'preview'].includes(savedView)) view = savedView;
+if (savedView && ['edit', 'split', 'preview'].includes(savedView)) view = savedView;
 function applyView() {
-  const shown = phoneLayout.matches && view === 'split' ? 'edit' : view;
+  const shown = mode === 'trash' ? 'preview' : phoneLayout.matches && view === 'split' ? 'edit' : view;
   editor.dataset.view = shown;
   for (const button of viewButtons) {
     const active = button.dataset.view === shown;
@@ -1097,7 +1098,8 @@ let pinnedDraft = null;
 function closePinnedEditor() {
   pinnedDraft = null;
   pinnedForm.hidden = true;
-  pinnedText.hidden = pinnedEdit.hidden = false;
+  pinnedText.hidden = false;
+  pinnedEdit.hidden = mode !== 'active' || Boolean(current?.deleted_at) || !current || busy;
 }
 pinnedEdit.addEventListener('click', () => {
   if (mode !== 'active' || !current || blocked || busy) return;
@@ -1144,11 +1146,11 @@ pinnedForm.addEventListener('submit', event => {
 document.addEventListener('note-shown', closePinnedEditor);
 
 function refoldKeepingCaret() {
-  if (unraveled || editor.dataset.view === 'live') return;
+  if (unraveled) return;
   const split = Math.max(0, openFromOffset(noteText()));
   if (split === foldedSource.length) return;
   const caret = content.selectionEnd + foldedSource.length;
-  if ((document.activeElement === content || document.activeElement === live) && caret < split) return;
+  if (document.activeElement === content && caret < split) return;
   const before = content.clientWidth ? sourceOffsetTop(content.selectionEnd) - content.scrollTop : 0;
   resplitSource();
   movedByCode.add(content);
@@ -1164,9 +1166,8 @@ applySpellcheck();
 
 document.addEventListener('keydown', event => {
   if (!(event.metaKey || event.ctrlKey)) return;
-  if (document.activeElement === live) content.setSelectionRange(live.selectionStart, live.selectionEnd);
   const key = event.key.toLowerCase();
-  const inEditor = document.activeElement === content || document.activeElement === live;
+  const inEditor = document.activeElement === content;
   if (key === 's') { event.preventDefault(); if (!busy && mode === 'active') saveNote(); }
   else if ((key === 'b' || key === 'i') && inEditor) { event.preventDefault(); if (mode === 'active') wrapSelection(key === 'b' ? '**' : '*'); }
   else if (key === '\\' && !event.shiftKey && !event.altKey) { event.preventDefault(); applyCollapsed(!document.body.classList.contains('collapsed')); }
@@ -1280,13 +1281,13 @@ async function uploadImages(files) {
       return;
     }
     replaceSelection(markdown, start, end);
-    if (view !== 'live') { view = phoneLayout.matches ? 'preview' : 'split'; applyView(); }
+    view = phoneLayout.matches ? 'preview' : 'split'; applyView();
   }
   if (failure) message(failure, true);
 }
 imageButton.onclick = () => imageFile.click();
 imageFile.onchange = () => { uploadImages([...imageFile.files]); imageFile.value = ''; };
-for (const field of [content, live]) field.addEventListener('paste', event => {
+content.addEventListener('paste', event => {
   const files = [...(event.clipboardData?.files || [])];
   if (!files.length) return;
   event.preventDefault();

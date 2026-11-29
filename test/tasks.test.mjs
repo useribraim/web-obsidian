@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const { NoteTokenizer } = createRequire(import.meta.url)('../public/tokenizer.js');
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const renderer = source.slice(source.indexOf('function escapeHtml('), source.indexOf('function renderPreview('));
 const offsets = source.slice(source.indexOf('function taskLineOffsets('), source.indexOf('// A click on a preview check box'));
@@ -18,7 +16,7 @@ function harness(markdown = '', folded = '') {
     dispatchEvent() {},
   };
   const context = vm.createContext({
-    content, foldedSource: folded, mode: 'active', Event, NoteTokenizer,
+    content, foldedSource: folded, mode: 'active', Event,
     preview: { addEventListener(_, handler) { change = handler; } },
     renderPreview() {},
   });

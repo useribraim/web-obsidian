@@ -1,5 +1,5 @@
 /* Mobile is a note workspace, not a stacked desktop sidebar. */
-.mobile-header, #mobile-nav-close, #mobile-rename { display: none; }
+.mobile-header, #mobile-nav-close { display: none; }
 
 @media (max-width: 600px) {
   :root { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -17,8 +17,8 @@
   #more-menu { position: absolute; right: 0; top: calc(100% + 4px); width: min(300px, calc(100vw - 24px)); min-width: 0; max-height: calc(var(--vvh, 100dvh) - 76px); overflow: auto; }
   #more-menu > * { display: flex; }
   #more-menu > .menu-cheat { display: block; }
-  #more-menu .menu-item, #more-menu > #add-image, #more-menu > #unravel { min-height: 44px; padding: 11px 12px; font-size: 14px; }
-  #more-menu > #add-image, #more-menu > #unravel { width: 100%; justify-content: flex-start; text-align: left; border: 0; border-radius: 5px; color: var(--text); background: transparent; }
+  #more-menu .menu-item, #more-menu > #add-image, #more-menu > #unravel { min-height: 44px; padding: 11px 12px; font-size: 14px; justify-content: flex-start; text-align: left; }
+  #more-menu > #add-image, #more-menu > #unravel { width: 100%; border: 0; border-radius: 5px; color: var(--text); background: transparent; }
   #more-menu > #unravel { font-size: 0; }
   #more-menu > #unravel::after { content: attr(data-mobile-label); font-size: 14px; }
 
@@ -40,7 +40,6 @@
   #sidebar .head-actions > * { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }
   #sidebar #collapse { display: none; }
   #sidebar #new, #mobile-nav-close { width: 40px; font-size: 26px; font-weight: 300; }
-  #sidebar #search { display: block; flex: none; width: 100%; margin: 0; min-height: 44px; font-size: 16px; }
   #sidebar > nav { display: block; flex: 1 1 auto; min-height: 96px; overflow: auto; }
   #sidebar .note { width: 100%; max-width: none; min-height: 48px; margin: 0 0 4px; padding: 10px 12px; font-size: 14px; }
   #sidebar .note-date { display: block; }
@@ -64,7 +63,7 @@
   #fold-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #fold-toggle { flex: none; min-height: 32px; font-size: 11px; }
   #app-main > #editor { flex: 1 1 0; flex-direction: column; min-height: 0; width: 100%; max-width: none; margin: 0; padding: 12px 20px 0; }
-  #editor > #content, #editor > #preview, #editor > #live { width: 100%; max-width: none; margin: 0; padding: 0 0 max(32px, env(safe-area-inset-bottom, 0px)); border: 0; font-size: var(--note-size); line-height: 1.7; }
+  #editor > #content, #editor > #preview { width: 100%; max-width: none; margin: 0; padding: 0 0 max(32px, env(safe-area-inset-bottom, 0px)); border: 0; font-size: var(--note-size); line-height: 1.7; }
   #editor > #preview { overflow-wrap: anywhere; }
   #app-main[data-page="notes"] { padding-bottom: env(safe-area-inset-bottom, 0px); }
 }

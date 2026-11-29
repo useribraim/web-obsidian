@@ -27,11 +27,8 @@
   <link rel="mask-icon" href="/mask-icon.svg" color="#202020">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/mobile.css">
-  <link rel="stylesheet" href="/live-view.css">
   <link rel="stylesheet" href="/themes.css">
   <script src="/weeks.js" defer></script>
-  <script src="/tokenizer.js" defer></script>
-  <script src="/live-view.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/mobile.js" defer></script>
 </head>
@@ -43,7 +40,6 @@
   <div id="nav-backdrop" hidden></div>
   <aside id="sidebar" aria-label="Navigation">
     <header><span class="brand" id="sidebar-title"><span class="gem">◇</span> Notes</span><span class="head-actions"><button id="new" title="New note" aria-label="New note">+</button><button id="collapse" class="rail-toggle" type="button" aria-label="Collapse the sidebar (⌘\)" aria-expanded="true" title="Collapse the sidebar (⌘\)">‹</button><button id="mobile-nav-close" type="button" aria-label="Close navigation">×</button></span></header>
-    <input id="search" type="search" placeholder="Search notes" aria-label="Search notes" autocomplete="off" maxlength="100" hidden>
     <nav id="notes" aria-label="Notes"></nav>
     <footer><button id="trash" class="bin-button" type="button" title="Trash" aria-label="Trash">
         <svg class="bin" viewBox="0 0 40 46" aria-hidden="true">
@@ -68,7 +64,7 @@
   <main id="app-main" data-page="notes">
     <div class="toolbar">
       <span id="status" role="status">Loading…</span>
-      <span class="views" role="group" aria-label="View"><button class="tool view-option" data-view="edit" aria-label="Editor only">Edit</button><button class="tool view-option" data-view="live" aria-label="Live view: edit the rendered note">Live</button><button class="tool view-option" data-view="split" aria-label="Split view">Split</button><button class="tool view-option" data-view="preview" aria-label="Preview only">Preview</button></span>
+      <span class="views" role="group" aria-label="View"><button class="tool view-option" data-view="edit" aria-label="Editor only">Edit</button><button class="tool view-option" data-view="split" aria-label="Split view">Split</button><button class="tool view-option" data-view="preview" aria-label="Preview only">Preview</button></span>
       <button id="unravel" class="tool" type="button" aria-pressed="false" title="Unravel: show every week and day">⤢</button>
       <span id="format-group" class="format" role="group" aria-label="Insert"><button id="add-image" class="tool" title="Upload an image, paste a screenshot, or drop an image into your note">Image</button></span>
       <button id="restore" class="tool" hidden>Restore</button>
@@ -109,7 +105,6 @@
     <div id="fold-note" class="fold-note" hidden><span id="fold-text"></span><button id="fold-toggle" class="tool" type="button">Show all</button></div>
     <section class="editor" id="editor" data-view="split">
       <textarea id="content" aria-label="Note content" placeholder="Start writing…" maxlength="200000" spellcheck="true"></textarea>
-      <div id="live" aria-label="Live note" placeholder="Start writing…" spellcheck="true"></div>
       <div id="preview" aria-label="Preview"></div>
     </section>
     <input id="image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
