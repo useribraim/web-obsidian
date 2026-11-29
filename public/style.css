@@ -154,6 +154,7 @@ input, textarea { color: var(--text); background: transparent; border: 0; outlin
 #preview li.task-secondary > .task-label > input { width: .85em; height: .85em; opacity: .7; }
 #preview li.task-secondary > .task-label > .task-text { color: var(--muted); }
 #preview li.task input:disabled { cursor: default; }
+#preview li.task:has(input:disabled) .task-label { cursor: default; }
 #preview li.task.done > .task-label > .task-text { color: var(--subtle); text-decoration: line-through; }
 /* An open task from a day that has ended: a red box and a small "missed" tag. */
 #preview li.task.missed > .task-label > input { outline: 1.5px solid var(--danger); outline-offset: 1px; border-radius: 3px; }
@@ -168,8 +169,8 @@ input, textarea { color: var(--text); background: transparent; border: 0; outlin
 #preview del { color: var(--subtle); }
 #preview .table-scroll { max-width: 100%; overflow-x: auto; margin: .4em 0 1.25em; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--panel); }
 #preview .table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#preview table { width: 100%; min-width: 560px; border-collapse: collapse; table-layout: fixed; font-size: .9em; line-height: 1.55; }
-#preview th, #preview td { padding: 12px 16px; vertical-align: top; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); overflow-wrap: anywhere; }
+#preview table { width: 100%; border-collapse: collapse; table-layout: auto; font-size: .9em; line-height: 1.55; }
+#preview th, #preview td { min-width: 90px; max-width: 34ch; padding: 10px 14px; vertical-align: top; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); overflow-wrap: break-word; }
 #preview th { background: var(--accent-soft); color: var(--heading); font-weight: 650; }
 #preview th:last-child, #preview td:last-child { border-right: 0; }
 #preview tbody tr:last-child td { border-bottom: 0; }
@@ -182,6 +183,8 @@ input, textarea { color: var(--text); background: transparent; border: 0; outlin
 #preview figure { margin: 1.25em 0; }
 #preview .note-image { display: inline-block; max-width: 100%; padding: 0; overflow: hidden; border: 1px solid var(--control-border); border-radius: 10px; background: var(--sidebar); cursor: zoom-in; vertical-align: middle; }
 #preview .note-image:hover { border-color: var(--accent); }
+#preview .note-image.broken { cursor: default; }
+#preview .note-image.broken:hover { border-color: var(--control-border); }
 #preview .note-image img { display: block; max-width: 100%; max-height: 480px; height: auto; object-fit: contain; border-radius: 0; }
 #preview figcaption { margin-top: 8px; color: var(--muted); font-size: .8em; overflow-wrap: anywhere; }
 .image-error { display: block; padding: 16px; color: var(--muted); font-size: 13px; }
@@ -197,7 +200,7 @@ textarea::placeholder { color: var(--subtle); }
 /* Focus mode: only the note and its preview. */
 body.focus aside { display: none; }
 body.focus .toolbar { width: 100%; max-width: 1100px; margin: 0 auto; min-height: 0; padding: 10px 32px 0; }
-body.focus .toolbar > :not(.more, #unravel, #status) { display: none; }
+body.focus .toolbar > :not(.views, .more, #unravel, #status) { display: none; }
 body.focus .menu > :not(.focus-item) { display: none; }
 body.focus #status:not(.error) { display: none; }
 body.focus .editor { margin-top: 12px; }
@@ -216,6 +219,7 @@ body.focus .fold-note { padding-top: 8px; }
 #preview .carry > summary { cursor: pointer; padding: 7px 10px; color: var(--accent-text); }
 #preview .carry ul { margin: 0; padding: .1em 10px .6em 2.3em; max-height: 14em; overflow: auto; }
 #preview .carry-from { margin-left: .7em; color: var(--muted); font-size: .8em; white-space: nowrap; }
+#preview .carry-parent { color: var(--muted); font-size: .88em; }
 #preview .week-panel { margin: 0 0 1.2em; padding: 12px 16px 4px; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--panel); }
 #preview .week-panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: .6em; color: var(--accent-text); }
 #preview .week-close { padding: 5px 10px; font-size: .85em; color: var(--accent-text); background: var(--surface); border: 1px solid var(--control-border); border-radius: 6px; }

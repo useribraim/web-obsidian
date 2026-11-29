@@ -147,18 +147,18 @@ function renderInline(text) {
   const codes = [];
   const stash = html => (codes.push(html), '\u0000' + (codes.length - 1) + '\u0000');
   let out = escapeHtml(text)
-    .replace(/`([^`]+)`/g, (_, code) => stash('<code>' + code + '</code>'))
-    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => stash(renderImage(alt, src, true)))
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => '<a href="' + safeUrl(href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
-  for (const [pattern, open, close] of [
-    [/\*\*\*([^*]+)\*\*\*/g, '<strong><em>', '</em></strong>'],
-    [/___([^_]+)___/g, '<strong><em>', '</em></strong>'],
-    [/\*\*([^*]+)\*\*/g, '<strong>', '</strong>'],
-    [/__([^_]+)__/g, '<strong>', '</strong>'],
-    [/\*([^*]+)\*/g, '<em>', '</em>'],
-    [/_([^_]+)_/g, '<em>', '</em>'],
-    [/~~([^~]+)~~/g, '<del>', '</del>'],
-  ]) out = out.replace(pattern, open + '$1' + close);
+    .replace(/(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (_, _t, code) => stash('<code>' + (/^ .+ $/.test(code) && code.trim() ? code.slice(1, -1) : code) + '</code>'))
+    .replace(/!\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, alt, src) => stash(renderImage(alt, src, true)))
+    .replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, href) => '<a href="' + safeUrl(href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
+  for (const [pattern, replacement] of [
+    [/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>'],
+    [/(^|[^\w])___([^_]+)___(?=$|[^\w])/g, '$1<strong><em>$2</em></strong>'],
+    [/\*\*([^*]+)\*\*/g, '<strong>$1</strong>'],
+    [/(^|[^\w])__([^_]+)__(?=$|[^\w])/g, '$1<strong>$2</strong>'],
+    [/\*([^*]+)\*/g, '<em>$1</em>'],
+    [/(^|[^\w])_([^_]+)_(?=$|[^\w])/g, '$1<em>$2</em>'],
+    [/~~([^~]+)~~/g, '<del>$1</del>'],
+  ]) out = out.replace(pattern, replacement);
   return out.replace(/\u0000(\d+)\u0000/g, (_, index) => codes[Number(index)]);
 }
 // A list item that starts with [ ] or [x] is a task. Tasks are numbered in
@@ -323,10 +323,14 @@ function pinnedReminderAt(source) {
 function renderPreview() {
   const source = noteText();
   const pin = pinnedReminderAt(source);
-  pinnedNote.hidden = !pin.text;
-  const pinHtml = pin.text ? pin.text.split('\n').map(renderInline).join('<br>') : '';
+  const inEdit = editor.dataset.view === 'edit';
+  const editingPin = typeof pinnedDraft !== 'undefined' && Boolean(pinnedDraft);
+  pinnedNote.hidden = (!pin.text && !editingPin) || (inEdit && !editingPin);
+  if (typeof addPinButton !== 'undefined') addPinButton.hidden = mode !== 'active' || Boolean(current?.deleted_at) || !current || Boolean(pin.text);
+  taskCount = 0;
+  const pinHtml = pin.text ? renderMarkdown(pin.text) : '';
   if (pinnedText.innerHTML !== pinHtml) pinnedText.innerHTML = pinHtml;
-  if (editor.dataset.view === 'edit') return;
+  if (inEdit) return;
   taskCount = 0;
   const body = pin.end >= 0 ? source.slice(0, pin.start) + source.slice(pin.end) : source;
   preview.innerHTML = renderMarkdown(body);
@@ -374,8 +378,6 @@ function foldEarlierWeeks(nodes, dates, dateOf) {
   if (!last) return;
   const cutoff = NoteWeeks.shownFromDay(last);
   const byWeek = new Map();
-  const intro = [];
-  let seenDay = false;
   let group = null;
   for (const node of nodes) {
     const date = dateOf.get(node);
@@ -386,11 +388,9 @@ function foldEarlierWeeks(nodes, dates, dateOf) {
         if (!byWeek.has(week)) byWeek.set(week, { week, nodes: [], days: 0, last: 0 });
         group = byWeek.get(week);
         group.last = Math.max(group.last, date.getTime());
-        if (!seenDay) { group.nodes.push(...intro); intro.forEach(item => item.remove()); }
       }
-      seenDay = true;
       if (group) group.days += 1;
-    } else if (!seenDay) intro.push(node);
+    }
     if (group) { group.nodes.push(node); node.remove(); }
   }
   if (!byWeek.size) return;
@@ -399,6 +399,14 @@ function foldEarlierWeeks(nodes, dates, dateOf) {
     earlier.open = earlier.nodes.flatMap(node => [...node.querySelectorAll('li.task:not(.done)')]).map(task => {
       const copy = task.cloneNode(true);
       copy.querySelectorAll('ul, ol').forEach(sub => sub.remove());
+      const parentLi = task.parentElement?.closest('li');
+      if (parentLi) {
+        const parentClone = parentLi.cloneNode(true);
+        parentClone.querySelectorAll('ul, ol').forEach(sub => sub.remove());
+        const parentLabel = parentClone.textContent.trim();
+        const textNode = copy.querySelector('.task-text');
+        if (parentLabel && textNode) textNode.prepend(el('span', { class: 'carry-parent', text: parentLabel + ' › ' }));
+      }
       return copy.textContent.trim() ? copy : null;
     }).filter(Boolean);
   }
@@ -720,10 +728,12 @@ function updateControls() {
   const trashed = Boolean(current?.deleted_at);
   const inTrash = mode === 'trash';
   content.disabled = busy || trashed || (inTrash && !current);
-  for (const box of preview.querySelectorAll('input[data-task]')) box.disabled = content.disabled || inTrash;
+  for (const box of document.querySelectorAll('#preview input[data-task], #pinned-text input[data-task]')) box.disabled = content.disabled || inTrash;
   $('.views').hidden = inTrash;
   unravelButton.hidden = inTrash;
   $('#format-group').hidden = inTrash || trashed;
+  $('.more').hidden = inTrash && !current;
+  $('.focus-item').hidden = inTrash;
   editor.hidden = inTrash && !current;
   if (inTrash && current) editor.dataset.view = 'preview';
   deleteButton.hidden = inTrash;
@@ -735,6 +745,7 @@ function updateControls() {
   newButton.hidden = inTrash;
   newButton.disabled = busy;
   $('#mobile-rename').disabled = busy || !current || inTrash;
+  if (typeof addPinButton !== 'undefined') addPinButton.hidden = inTrash || trashed || !current || Boolean(pinnedReminder(noteText()));
   imageButton.hidden = inTrash || trashed;
   imageButton.disabled = busy;
   if (typeof pinnedEdit !== 'undefined' && pinnedForm.hidden) {
@@ -938,6 +949,7 @@ trashButton.onclick = async () => {
 };
 async function removeCurrent(query, confirmText, statusText, emptyText) {
   if (!confirm(confirmText)) return;
+  if (!query && dirty && !(await flush())) return;
   clearTimeout(timer);
   setBusy(true);
   let moveOn = false;
@@ -1090,45 +1102,56 @@ unravelButton.addEventListener('click', toggleUnravel);
 foldToggle.addEventListener('click', toggleUnravel);
 showUnraveled();
 
-// Edit the pinned callout in place without unfolding history or moving either pane.
+// Edit or add the pinned callout in place without unfolding history or moving either pane.
 const pinnedForm = $('#pinned-form');
 const pinnedInput = $('#pinned-input');
 const pinnedEdit = $('#pinned-edit');
+const addPinButton = $('#add-pin');
 let pinnedDraft = null;
 function closePinnedEditor() {
   pinnedDraft = null;
   pinnedForm.hidden = true;
   pinnedText.hidden = false;
   pinnedEdit.hidden = mode !== 'active' || Boolean(current?.deleted_at) || !current || busy;
+  renderPreview();
 }
-pinnedEdit.addEventListener('click', () => {
+function openPinnedEditor(creating = false) {
   if (mode !== 'active' || !current || blocked || busy) return;
-  const pin = pinnedReminderAt(noteText());
-  if (pin.end < 0) return;
-  pinnedDraft = { id: current.id, original: noteText().slice(pin.start, pin.end) };
-  pinnedInput.value = pin.text;
+  const source = noteText();
+  const pin = pinnedReminderAt(source);
+  if (!creating && pin.end < 0) return;
+  pinnedDraft = creating ? { id: current.id, creating: true } : { id: current.id, original: source.slice(pin.start, pin.end) };
+  pinnedInput.value = creating ? '' : pin.text;
   pinnedInput.setCustomValidity('');
+  pinnedNote.hidden = false;
   pinnedForm.hidden = false;
   pinnedText.hidden = pinnedEdit.hidden = true;
   pinnedInput.focus();
-});
-$('#pinned-cancel').addEventListener('click', () => { closePinnedEditor(); pinnedEdit.focus(); });
+}
+pinnedEdit.addEventListener('click', () => openPinnedEditor(false));
+addPinButton.addEventListener('click', () => openPinnedEditor(true));
+$('#pinned-cancel').addEventListener('click', () => { const wasCreating = pinnedDraft?.creating; closePinnedEditor(); if (!wasCreating) pinnedEdit.focus(); });
 pinnedInput.addEventListener('input', () => pinnedInput.setCustomValidity(''));
 pinnedForm.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { event.preventDefault(); closePinnedEditor(); pinnedEdit.focus(); }
+  if (event.key === 'Escape') { event.preventDefault(); const wasCreating = pinnedDraft?.creating; closePinnedEditor(); if (!wasCreating) pinnedEdit.focus(); }
 });
 pinnedForm.addEventListener('submit', event => {
   event.preventDefault();
   if (!pinnedDraft || current?.id !== pinnedDraft.id || mode !== 'active' || blocked || busy) return;
   const source = noteText();
-  const pin = pinnedReminderAt(source);
-  if (source.slice(pin.start, pin.end) !== pinnedDraft.original) {
-    pinnedInput.setCustomValidity('The reminder changed. Cancel and reopen it to edit the latest text.');
-    pinnedInput.reportValidity();
-    return;
-  }
   const text = pinnedInput.value.trim();
-  const updated = source.slice(0, pin.start) + '> [!pin] ' + text.split('\n').join('\n> ') + source.slice(pin.end);
+  let updated;
+  if (pinnedDraft.creating) {
+    updated = '> [!pin] ' + text.split('\n').join('\n> ') + (source ? '\n\n' + source : '');
+  } else {
+    const pin = pinnedReminderAt(source);
+    if (source.slice(pin.start, pin.end) !== pinnedDraft.original) {
+      pinnedInput.setCustomValidity('The reminder changed. Cancel and reopen it to edit the latest text.');
+      pinnedInput.reportValidity();
+      return;
+    }
+    updated = source.slice(0, pin.start) + '> [!pin] ' + text.split('\n').join('\n> ') + source.slice(pin.end);
+  }
   if (!text || updated.length > 200000) {
     pinnedInput.setCustomValidity(text ? 'The note exceeds the 200,000 character limit.' : 'Enter a reminder.');
     pinnedInput.reportValidity();
@@ -1142,6 +1165,31 @@ pinnedForm.addEventListener('submit', event => {
   content.dispatchEvent(new Event('input', { bubbles: true }));
   content.scrollTop = scroll;
   pinnedEdit.focus();
+});
+pinnedText.addEventListener('change', event => {
+  const box = event.target;
+  if (!box.matches('input[data-task]') || content.disabled || mode !== 'active') return;
+  const source = noteText();
+  const pin = pinnedReminderAt(source);
+  if (pin.end < 0) return;
+  const lines = pin.text.split('\n');
+  let seen = 0;
+  let target = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (TASK.test(lines[i].replace(/^(\s*>\s?)+/, ''))) {
+      if (seen === Number(box.dataset.task)) { target = i; break; }
+      seen += 1;
+    }
+  }
+  if (target < 0) { renderPreview(); return; }
+  const done = /\[([ xX])\]/.exec(lines[target])[1] === ' ';
+  lines[target] = toggleTaskLine(lines[target]);
+  for (const at of subtaskLines(lines, target)) lines[at] = setTaskDone(lines[at], done);
+  const updated = source.slice(0, pin.start) + '> [!pin] ' + lines.join('\n> ') + source.slice(pin.end);
+  const scroll = content.scrollTop;
+  setNoteText(updated);
+  content.dispatchEvent(new Event('input', { bubbles: true }));
+  content.scrollTop = scroll;
 });
 document.addEventListener('note-shown', closePinnedEditor);
 
@@ -1302,7 +1350,7 @@ const imageViewer = $('#image-viewer');
 const enlargedImage = $('#enlarged-image');
 preview.addEventListener('click', event => {
   const image = event.target.closest('.note-image')?.querySelector('img');
-  if (!image) return;
+  if (!image || !image.complete || !image.naturalWidth) return;
   enlargedImage.src = image.src;
   enlargedImage.alt = image.alt;
   $('#image-caption').textContent = image.alt;
@@ -1313,7 +1361,10 @@ imageViewer.addEventListener('click', event => { if (event.target === imageViewe
 imageViewer.addEventListener('close', () => enlargedImage.removeAttribute('src'));
 preview.addEventListener('error', event => {
   const button = event.target.tagName === 'IMG' && event.target.closest('.note-image');
-  if (button && !button.querySelector('.image-error')) button.append(el('span', { class: 'image-error', text: 'Image unavailable' }));
+  if (button) {
+    button.classList.add('broken');
+    if (!button.querySelector('.image-error')) button.append(el('span', { class: 'image-error', text: 'Image unavailable' }));
+  }
 }, true);
 
 window.App = { $ };

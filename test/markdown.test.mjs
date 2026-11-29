@@ -25,3 +25,11 @@ test('escapes unsafe HTML/links in tables and ignores non-table pipes', () => {
     assert.doesNotMatch(render(src), /<table>/);
   }
 });
+
+test('preserves snake_case, parenthesized URLs, and double-backtick code spans', () => {
+  const html = render('foo_bar_baz [docs](https://example.com/a_(1)#f) `` code `tick` `` _em_');
+  assert.match(html, /foo_bar_baz/);
+  assert.match(html, /href="https:\/\/example\.com\/a_\(1\)#f"/);
+  assert.match(html, /<code>code `tick`<\/code>/);
+  assert.match(html, /<em>em<\/em>/);
+});

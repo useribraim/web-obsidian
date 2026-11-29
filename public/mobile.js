@@ -55,7 +55,7 @@
 
   function layout() {
     setOpen(false, false);
-    if (phone.matches) { header.append(more); moreMenu.prepend(image, unravel); }
+    if (phone.matches) { header.append(more); moreMenu.prepend(image); }
     else { toolbar.append(more); toolbar.insertBefore(unravel, format); format.append(image); }
     updateTitle();
   }
