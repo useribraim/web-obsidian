@@ -78,6 +78,11 @@ const editor = $('#editor');
 
 const pinnedNote = $('#pinned-note');
 const pinnedText = $('#pinned-text');
+const pinnedForm = $('#pinned-form');
+const pinnedInput = $('#pinned-input');
+const pinnedEdit = $('#pinned-edit');
+const addPinButton = $('#add-pin');
+let pinnedDraft = null;
 const list = $('#notes');
 const status = $('#status');
 const newButton = $('#new');
@@ -324,9 +329,9 @@ function renderPreview() {
   const source = noteText();
   const pin = pinnedReminderAt(source);
   const inEdit = editor.dataset.view === 'edit';
-  const editingPin = typeof pinnedDraft !== 'undefined' && Boolean(pinnedDraft);
+  const editingPin = Boolean(pinnedDraft);
   pinnedNote.hidden = (!pin.text && !editingPin) || (inEdit && !editingPin);
-  if (typeof addPinButton !== 'undefined') addPinButton.hidden = mode !== 'active' || Boolean(current?.deleted_at) || !current || Boolean(pin.text);
+  addPinButton.hidden = mode !== 'active' || Boolean(current?.deleted_at) || !current || Boolean(pin.text);
   taskCount = 0;
   const pinHtml = pin.text ? renderMarkdown(pin.text) : '';
   if (pinnedText.innerHTML !== pinHtml) pinnedText.innerHTML = pinHtml;
@@ -745,10 +750,10 @@ function updateControls() {
   newButton.hidden = inTrash;
   newButton.disabled = busy;
   $('#mobile-rename').disabled = busy || !current || inTrash;
-  if (typeof addPinButton !== 'undefined') addPinButton.hidden = inTrash || trashed || !current || Boolean(pinnedReminder(noteText()));
+  addPinButton.hidden = inTrash || trashed || !current || Boolean(pinnedReminder(noteText()));
   imageButton.hidden = inTrash || trashed;
   imageButton.disabled = busy;
-  if (typeof pinnedEdit !== 'undefined' && pinnedForm.hidden) {
+  if (pinnedForm.hidden) {
     pinnedEdit.hidden = inTrash || trashed || !current || busy;
     pinnedEdit.disabled = busy;
   }
@@ -1103,11 +1108,6 @@ foldToggle.addEventListener('click', toggleUnravel);
 showUnraveled();
 
 // Edit or add the pinned callout in place without unfolding history or moving either pane.
-const pinnedForm = $('#pinned-form');
-const pinnedInput = $('#pinned-input');
-const pinnedEdit = $('#pinned-edit');
-const addPinButton = $('#add-pin');
-let pinnedDraft = null;
 function closePinnedEditor() {
   pinnedDraft = null;
   pinnedForm.hidden = true;
